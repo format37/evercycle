@@ -10,8 +10,8 @@ from .. import blocks as B
 class Infiller:
     """A model that writes the text missing between a prefix and a suffix.
 
-    `kind` says what the hole is: a whole "layer", the inside of a "string", or a method
-    "chain". Adapters use it to size the hole and to trim what comes back."""
+    `kind` says what the hole is: a whole "layer", the inside of a "string", a method "chain",
+    or one "number". Adapters use it to size the hole and to trim what comes back."""
 
     name = "?"
     # Set by whoever owns an engine: check(code) -> the engine's result for the program
@@ -27,6 +27,27 @@ class Infiller:
         """Variations of `old`: a share `strength` of it is rewritten, the rest kept. Models that
         cannot keep part of a block write a new one."""
         return self.infill(prefix, suffix, n, kind)
+
+    # True for an adapter that denoises rows with different contexts in one pass: then an edit of
+    # several windows costs a call per window, not per candidate (propose.InfillProposer).
+    batches_rows = False
+
+    def fill_many(self, jobs: list[dict], kind: str = "layer") -> list[str]:
+        """One fill for each job {"prefix", "suffix", "old", "strength"}, an empty text where the
+        model gave none. A job with `old` re-masks that share of it (`vary`), one without writes
+        the hole anew (`infill`)."""
+        out = []
+        for j in jobs:
+            if j.get("old"):
+                got = self.vary(j["prefix"], j["old"], j["suffix"], 1, j.get("strength") or 0.5, kind)
+            else:
+                got = self.infill(j["prefix"], j["suffix"], 1, kind)
+            out.append((got or [""])[0])
+        return out
+
+    def infill_many(self, jobs: list[tuple[str, str]], kind: str = "layer") -> list[str]:
+        """One fill for each (prefix, suffix)."""
+        return self.fill_many([{"prefix": prefix, "suffix": suffix} for prefix, suffix in jobs], kind)
 
     def __call__(self, prefix: str, suffix: str, n: int) -> list[str]:
         return self.infill(prefix, suffix, n)
@@ -93,8 +114,14 @@ def error_word(result: dict) -> str | None:
     return f".{m.group(1)}" if m else None
 
 
+_NUMBER = re.compile(r"\s*(-?(?:\d+\.?\d*|\.\d+))")
+
+
 def trim(text: str, kind: str = "layer", prefix: str = "") -> str:
     """Cut a raw fill down to the hole it was written for."""
+    if kind == "number":  # the first number written; anything else is not a fill of this hole
+        m = _NUMBER.match(text)
+        return m.group(1) if m else ""
     if kind == "string":
         quote = prefix[-1:] if prefix[-1:] in ("\"", "'", "`") else "\""
         out = []

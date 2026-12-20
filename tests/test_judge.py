@@ -129,6 +129,21 @@ def test_a_pair_is_asked_in_both_orders(tmp_path):
     assert biased.compare(low, high, swap=False)["better"] == "a"  # one order alone cannot tell
 
 
+def test_without_a_budget_nothing_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(J, "setting", lambda name: None)  # no EC_JUDGE_BUDGET_USD in the environment or in .env
+    ledger = J.Ledger(tmp_path / "usage.jsonl")
+    assert ledger.budget == float("inf") and "no budget set" in ledger.standing() and "none set" in J.usage_report(ledger)
+    ledger.reserve(1000.0)  # held, not refused
+    ledger.settle(1000.0, {"ts": J.today() + "T00:00:00", "kind": "rating", "usd": 12.5})
+    assert "12.50 USD spent today, no budget set" == ledger.standing()
+    capped = J.Ledger(tmp_path / "usage.jsonl", budget=13.0)  # a budget still holds for whoever sets one
+    assert capped.standing() == "0.50 of today's 13.00 USD are left"
+    with pytest.raises(J.BudgetError):
+        capped.reserve(0.6)
+    monkeypatch.setattr(J, "setting", lambda name: "20" if name == "EC_JUDGE_BUDGET_USD" else None)
+    assert J.Ledger(tmp_path / "usage.jsonl").budget == 20.0
+
+
 def test_the_budget_is_kept_before_a_call(tmp_path):
     calls = []
     j = judge(tmp_path, lambda *a: calls.append(a) or reply({}), budget=0.01)

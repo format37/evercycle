@@ -3,6 +3,8 @@
     python -m evercycle.evalrun sessions --editor rule --name eval-rule --seeds 3 --steps 80
     python -m evercycle.evalrun sessions --editor dcoder:models/dcoder-sft --name eval-sft
     python -m evercycle.evalrun report --group static=runs/eval-static --group rule=runs/eval-rule ...
+    python -m evercycle.evalrun sweep --editor diffcoder:models/diffcoder-sft --name depth --changes none,0.2,0.5,0.8 --focus none,0.75
+    python -m evercycle.travel runs/depth/*          # how far each setting moved (docs/kickoff.md, step 0)
 
 Sessions run in rollout mode (no waiting for musical time), so a "20-minute session" is the
 number of steps 20 minutes of music hold: one edit attempt every 8 cycles.
@@ -63,7 +65,7 @@ def sessions(args) -> None:
             if run_dir.exists():
                 for f in run_dir.glob("steps.jsonl"):
                     f.unlink()
-            cfg = Config(candidates=args.candidates, seed=seed)
+            cfg = Config(candidates=args.candidates, seed=seed, change=args.change, focus=args.focus)
             style = styles[seed % len(styles)]  # one style per seed, so an editor is not judged on one style only
             code = Path(args.seed_file).read_text() if args.seed_file else seed_for(style, random.Random(seed))
             session = Session(engine, make_proposer(args.editor, seed, json.loads(args.editor_args or "{}"), cache, engine), cfg, run_dir,
@@ -73,6 +75,40 @@ def sessions(args) -> None:
             (run_dir / "done").write_text(json.dumps({"seconds": round(time.monotonic() - t0, 1), "editor": args.editor, "style": style}))
             (run_dir / "final.js").write_text(session.current.code)
             print(f"{args.name} seed {seed}: {args.steps} steps in {time.monotonic() - t0:.0f} s", flush=True)
+
+
+def sweep(args) -> None:
+    """The same seeds under every pair of `change` and `focus`: runs/<name>/c<change>-f<focus>/s<seed>.
+    One copy of the weights serves all of them. "none" is the setting without that control."""
+    value = lambda t: None if t.strip() in ("none", "") else float(t)
+    grid = [(c, f) for c in map(value, args.changes.split(",")) for f in map(value, args.focus.split(","))]
+    cache: dict = {}
+    judges = {"critics": None, "embed": None, "observers": None}
+    if not args.no_critics:
+        from . import critics as C
+
+        judges = C.load()
+    styles = [x.strip() for x in args.style.split(",") if x.strip()] or [None]
+    label = lambda v: "none" if v is None else f"{v:g}"
+    with EngineProcess(port=args.port, pages=args.pages) as engine:
+        for change, focus in grid:
+            for seed in range(args.first_seed, args.first_seed + args.seeds):
+                run_dir = PROJECT_DIR / "runs" / args.name / f"c{label(change)}-f{label(focus)}" / f"s{seed}"
+                if (run_dir / "done").exists():
+                    continue
+                for f in run_dir.glob("steps.jsonl"):
+                    f.unlink()
+                style = styles[seed % len(styles)]
+                cfg = Config(candidates=args.candidates, render_top=args.render_top, seed=seed, change=change, focus=focus, select=args.select)
+                code = Path(args.seed_file).read_text() if args.seed_file else seed_for(style, random.Random(seed))
+                session = Session(engine, make_proposer(args.editor, seed, json.loads(args.editor_args or "{}"), cache, engine), cfg, run_dir,
+                                  code=code, style=style, key=args.key, **judges)
+                t0 = time.monotonic()
+                session.run(steps=args.steps, realtime=False)
+                (run_dir / "done").write_text(json.dumps({"seconds": round(time.monotonic() - t0, 1), "editor": args.editor, "style": style,
+                                                           "change": change, "focus": focus}))
+                (run_dir / "final.js").write_text(session.current.code)
+                print(f"{args.name} change {label(change)} focus {label(focus)} seed {seed}: {args.steps} steps in {time.monotonic() - t0:.0f} s", flush=True)
 
 
 def _pct(values: list[float], q: float) -> float:
@@ -191,13 +227,33 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--key")
     s.add_argument("--seed-file")
     s.add_argument("--no-critics", action="store_true")
+    s.add_argument("--change", type=float, help="how deep a step goes, 0..1 (default: the first controller's sizes)")
+    s.add_argument("--focus", type=float, help="where a step lands, 0..1 (default: a layer drawn at random)")
     s.add_argument("--port", type=int, default=8768)
     s.add_argument("--pages", type=int, default=3)
+    w = sub.add_parser("sweep", help="the same seeds under every pair of change and focus")
+    w.add_argument("--editor", required=True)
+    w.add_argument("--editor-args")
+    w.add_argument("--name", required=True)
+    w.add_argument("--changes", default="none,0.2,0.5,0.8", help="comma-separated values of change; none is the first controller")
+    w.add_argument("--focus", default="none", help="comma-separated values of focus; none draws the layer at random")
+    w.add_argument("--seeds", type=int, default=3)
+    w.add_argument("--first-seed", type=int, default=0)
+    w.add_argument("--steps", type=int, default=12)
+    w.add_argument("--candidates", type=int, default=6)
+    w.add_argument("--render-top", type=int, default=3)
+    w.add_argument("--select", default="reward", choices=["reward", "enjoyment"], help="what chooses among the heard candidates (enjoyment needs the critics)")
+    w.add_argument("--style", default="techno,electro,drum and bass", help="comma-separated; seed i uses style i")
+    w.add_argument("--key")
+    w.add_argument("--seed-file")
+    w.add_argument("--no-critics", action="store_true")
+    w.add_argument("--port", type=int, default=8768)
+    w.add_argument("--pages", type=int, default=3)
     r = sub.add_parser("report")
     r.add_argument("--group", action="append", default=[], help="name=runs/dir, repeatable")
     r.add_argument("--json")
     args = ap.parse_args(argv)
-    {"sessions": sessions, "report": report}[args.cmd](args)
+    {"sessions": sessions, "report": report, "sweep": sweep}[args.cmd](args)
     return 0
 
 

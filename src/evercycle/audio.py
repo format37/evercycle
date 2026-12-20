@@ -1,6 +1,7 @@
 """Cheap signal measurements on rendered audio: level, clipping, silence, spectral balance,
-and a small descriptor vector used for novelty and transition distances until a learned
-audio encoder (CLAP, MuQ) is plugged in."""
+and a loudness map over frequency and time, whose cell-by-cell difference is the distance
+between two versions of a program (novelty, transitions, how far a step moves) when no learned
+audio encoder (CLAP) is plugged in."""
 
 from __future__ import annotations
 
@@ -82,17 +83,39 @@ def measure(x: np.ndarray, sr: int) -> dict[str, float]:
     return out
 
 
-def describe(x: np.ndarray, sr: int, bands: int = 32) -> np.ndarray:
-    """Unit-length descriptor: per-band mean and variability of log energy, plus onset strength
-    statistics. Level-independent, so loudness alone does not register as change."""
+SLOTS_PER_CYCLE = 16  # time resolution of `profile`: a sixteenth note in 4/4
+
+
+def profile(x: np.ndarray, sr: int, slots: int = 64, bands: int = 48, floor_db: float = 40.0) -> np.ndarray:
+    """What a clip sounds like, as a map of loudness over frequency and time: `bands` bands on a
+    log scale by `slots` equal stretches of the clip, in dB under the loudest cell, with
+    everything more than `floor_db` below it cut off as inaudible in the mix. Two clips of the
+    same span of the same piece line up cell by cell, which is what `distance` compares; callers
+    pass SLOTS_PER_CYCLE slots for every cycle. Level-independent: loudness alone is not change.
+
+    It replaced a vector of time-averaged band statistics, which could not see when in the bar
+    something happens: turning a four-on-the-floor kick into `bd(3,8)` moved that by 0.0009, less
+    than a change of reverb size."""
     mono = x.mean(axis=1)
     mono = mono / (np.sqrt(np.mean(mono**2)) + EPS)
-    spec = _spectrogram(mono)
-    b = np.log1p(spec @ _band_matrix(sr, 2048, bands).T)  # (frames, bands)
-    flux = np.maximum(0.0, np.diff(b, axis=0)).sum(axis=1) if len(b) > 1 else np.zeros(1)
-    v = np.concatenate([b.mean(axis=0), b.std(axis=0), [flux.mean(), flux.std()]]).astype(np.float32)
-    v -= v.mean()
-    return v / (np.linalg.norm(v) + EPS)
+    win = 1 << int(round(np.log2(sr * 0.046)))  # 1024 samples at 22.05 kHz, 2048 at 44.1 kHz
+    energy = _spectrogram(mono, win, win // 4) @ _band_matrix(sr, win, bands).T  # (frames, bands)
+    slot = np.minimum((np.arange(len(energy)) * slots) // len(energy), slots - 1)
+    count = np.maximum(1, np.bincount(slot, minlength=slots))
+    cells = np.stack([np.bincount(slot, weights=energy[:, b], minlength=slots) / count for b in range(bands)])
+    level = 10.0 * np.log10(cells + EPS)
+    return (np.maximum(level, level.max() - floor_db) - level.max()).astype(np.float32)
+
+
+def distance(a: np.ndarray, b: np.ndarray, jnd_db: float = 1.5, cap_db: float = 12.0) -> float:
+    """How different two clips sound, 0..1. For two maps of `profile`: the share of the audible
+    time-frequency plane that changed, a cell counting from `jnd_db` of difference (below that
+    nobody hears it) up to fully at `cap_db`. For two embedding vectors: their cosine distance."""
+    if a.ndim == 1 and b.ndim == 1:
+        return cosine_distance(a, b)
+    if a.shape != b.shape:
+        raise ValueError(f"clips of different spans do not line up: {a.shape} against {b.shape}")
+    return float((np.clip(np.abs(a - b) - jnd_db, 0.0, cap_db - jnd_db) / (cap_db - jnd_db)).mean())
 
 
 def cosine_distance(a: np.ndarray, b: np.ndarray) -> float:

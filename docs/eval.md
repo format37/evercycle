@@ -275,7 +275,10 @@ The direction (script entries that stand for the player's controls):
   default 0.35 it was 0.17.
 
 How far an example moves (measured after Alex's remark, on the clips of the thirteen examples,
-with the audio descriptor the reward uses for transitions, `audio.describe`, cosine distance):
+with the audio descriptor the reward used for transitions at the time, cosine distance). **These
+numbers are superseded**: that descriptor could not see rhythm or quiet layers, and the clips came
+from renders that were not the same twice. The corrected measurement is in "Depth of a step"
+below; the counts of layers and edits in this table stand.
 
 | | |
 |---|---|
@@ -301,3 +304,363 @@ clips (the GPU was in use); no example ran longer than three steps; one seed of 
 per example; `--live` was not run against the API (its parts were: the controls in the page and
 the server, and the loop reading them in tests); the live controls were exercised from the player page and from a script, not by a
 person steering a set.
+
+## Depth of a step (20 December 2026, evening)
+
+Step 0 of the kickoff: measure how far a step moves the sound, in both loops, then make that
+depth a control. The first thing measured was the instrument.
+
+### The instrument was wrong, twice
+
+**The descriptor.** The reward measured a transition as the cosine distance between two vectors
+of time-averaged band statistics. Known edits of the seed `techno-1.js`, each rendered and
+compared with the seed (four cycles):
+
+| Edit | First descriptor | Loudness map (now) |
+|---|---|---|
+| the same program again | 0.0000 | 0.0000 |
+| hats gain 0.45 to 0.47; bass gain 0.6 to 0.65 | 0.0000 | 0.0000 |
+| bass cutoff 600 to 650 Hz | 0.0001 | 0.0007 |
+| stab reverb 0.3 to 0.6 | 0.0005 | 0.0009 |
+| stab cutoff 1800 to 3000 Hz | | 0.0031 |
+| bass resonance 6 to 12 | | 0.0089 |
+| stab chord up a fourth | 0.0002 | 0.0097 |
+| hats gain 0.45 to 0.6 | 0.0002 | 0.0126 |
+| other notes in the bass line | 0.0010 | 0.0239 |
+| stab layer removed | 0.0032 | 0.0247 |
+| bass cutoff 600 to 1200 Hz | 0.0017 | 0.0361 |
+| stab chords moved in the bar | 0.0009 | 0.0450 |
+| bass decay 0.12 to 0.3 | 0.0760 | 0.0674 |
+| hats layer removed | 0.0131 | 0.0740 |
+| kick `bd*4` to `bd*2` | 0.0035 | 0.0836 |
+| kick `bd*4` to `bd(3,8)` | 0.0011 | 0.0959 |
+| bass rhythm changed | 0.0045 | 0.1099 |
+| hats from the offbeat onto the beat | 0.0019 | 0.1398 |
+| bass layer removed | | 0.1484 |
+| hats from eighths to sixteenths | 0.0386 | 0.1604 |
+| another piece (`techno-2.js`) | 0.0597 | 0.3170 |
+
+The first descriptor put a kick pattern rewritten from four-on-the-floor to a tresillo (0.0011)
+below a longer bass decay (0.076) and level with a change of reverb, and a chord moved up a
+fourth at nothing. It averages over time, so it cannot see when something happens, and it works
+on a linear scale of energy, so a quiet layer hardly registers. The loudness map
+(`audio.profile`, design.md "Reward") compares two renders cell by cell in time and frequency on
+a dB scale. Its values order these edits the way they sound.
+
+The listening judge had called the 14 steps of Switch Angel's "cold machines" audible or not, in
+both orders (`runs/judge/steps-cold-machines.jsonl`). Against those verdicts, with both
+measures taken on the clips the judge heard:
+
+| Verdict in the two orders | Steps | First descriptor | Loudness map |
+|---|---|---|---|
+| none / none | 3 | 0.0000, 0.0010, 0.0101 | 0.0000, 0.0043, 0.053 |
+| none / subtle | 1 | 0.0133 | 0.0000 |
+| clear / none | 1 | 0.0018 | 0.0099 |
+| subtle / subtle | 2 | 0.0102, 0.0205 | 0.043, 0.062 |
+| clear / clear | 5 | 0.0028, 0.0042, 0.0067, 0.128, 0.153 | 0.024, 0.071, 0.074, 0.155, 0.177 |
+| large or clear | 2 | 0.040, 0.839 | 0.298, 0.509 |
+
+With the first descriptor three steps the judge heard clearly in both orders (0.003 to 0.007)
+lie under two it could not hear (0.010, 0.013). With the loudness map every step called clear
+in both orders is at 0.024 or more and three of the four it did not hear are under 0.005; the
+exception is a step that adds FM to the bass (0.053, "none" twice), where either the judge
+missed it or our stand-in for the artist's wavetable sound exaggerates it. **The floor under
+which a step is no step is set at 0.005.** (Those clips are from before the engine was fixed:
+the step that turns sidechain ducking on, "none" twice at 0.0043 there, measures 0.27 in a render
+where the duck lands on the kick. The verdicts are right about what was played to the judge.)
+
+**The renders.** Two renders of one program were not the same audio (research.md, section 6):
+random phases, noise and reverb tails, and sidechain ducks that landed late and elsewhere each
+time. On the loudness map the same program differed from itself by up to 0.098 (the ambient
+seed), 0.05 for a typical program with supersaws and reverb, which is the size of the steps to
+be measured. After the fix every seed and every last version of the Astra loop renders to the
+same samples on four engine pages at once.
+
+Everything below was rendered again from the logged code with the fixed engine, eight cycles
+at 22.05 kHz (`python -m evercycle.travel`).
+
+### What a step moves, before any change to the loops
+
+| | Kept steps | One kept step, median | Under the floor | Stays on the layer of the edit before | After 8 kept steps | Opening to end |
+|---|---|---|---|---|---|---|
+| Switch Angel, three sessions of 12 to 14 steps, each built up from one layer | 39 | 0.059 (0.057, 0.058, 0.059) | 7 | 27 of 35 | 0.33 | 0.38 (0.31 to 0.68) |
+| The Astra loop, 13 examples of two or three steps | 37 | 0.044 | 3 | 8 of 24 | | 0.12 |
+| The diffusion loop with the SFT editor, 9 logged sessions (`roll1-*`, `realtime-sft-techno`, `eval-sft`) | 415 | 0.036 | 14% | 42 of 406 | 0.31 | 0.37 |
+| The rule editor, 3 sessions (`eval-rule`) | 183 | 0.028 | 20% | 27 of 180 | 0.33 | 0.41 |
+
+For scale: removing one layer of a corpus program moves the sound by 0.071 at the median (10th to
+90th percentile 0.011 to 0.278, 487 programs); two seed programs of one style are 0.31 apart
+(8 pairs) and the openings of two different Astra examples 0.32 (78 pairs).
+
+- **A step of either loop is smaller than a person's, by less than first measured.** The Astra
+  loop's kept step is three quarters of a person's (0.044 against 0.059) and the diffusion
+  loop's three fifths (0.036). The first descriptor had the Astra step at 0.004 and two pieces
+  0.127 apart.
+- **What Alex heard in the Astra loop's examples is mostly their length and their breadth.**
+  Three steps take an example 0.12 from its opening, 38% of the way to another piece, where a
+  person's session is 0.33 away after eight; and 35 of the 51 layers an example opened with
+  were never touched, so the drums and the bass that carry the piece stay as they were.
+- **One kept step in seven of the diffusion loop cannot be heard** (14% under the floor; 21% of
+  its rewrites of a layer, 4% of the layers it adds). The reward let them through: its
+  transition term gave full marks from 0.0006 of the first descriptor.
+- **The diffusion loop does travel, by wandering.** After eight kept steps it is 0.31 from its
+  opening, as far as another piece of the style, and no layer of any opening survived a session.
+  It gets there by adding and dropping layers (163 of 415 kept steps) and by moving on after
+  every edit: it stays on the layer it edited last one time in ten, a person three times in
+  four.
+- A person's step by kind: a rewrite of a layer 0.049 (25 steps), a layer that comes in 0.17
+  (7), several layers at once 0.067 (6). Seven of the 39 are under the floor: steps that are
+  the same in our render, because a wavetable sound is replaced by a stand-in or the edited
+  layer is not playing yet.
+- The artist sessions were rendered here with their function library and stand-in kicks
+  (`travel --prelude`), not taken from the audition files, which predate the fixed engine: with
+  those the three medians read 0.057, 0.110 and 0.200, the last two inflated by supersaw phases
+  and by ducks that landed differently in every clip.
+
+### The controls in the diffusion loop: one sweep
+
+`python -m evercycle.evalrun sweep --editor diffcoder:models/diffcoder-sft --name depth1 --changes
+none,0.1,0.35,0.5,0.65,0.9 --focus none,0.75 --seeds 3 --steps 12 --no-critics`: the SFT editor,
+the same three seeds (techno, electro, drum and bass) under every setting, twelve steps each, six
+candidates asked and three heard, the reward without learned critics. "none" is the first
+controller (one layer drawn at random, one of four kinds of hole) under the new reward. Distances
+are from eight-cycle renders of the logged versions (`travel runs/depth1/*`).
+
+| `change` | `focus` | Candidates passing every gate | Steps with a kept edit | Kept steps | One kept step, median | Under the floor | Stays on the layer of the edit before | After 8 kept steps | Opening layers untouched |
+|---|---|---|---|---|---|---|---|---|---|
+| none | none | 96% of 111 | 86% | 31 | 0.062 | 0 | 4 of 28 | 0.28 | 2 of 15 |
+| none | 0.75 | 99% of 107 | 92% | 33 | 0.055 | 0 | 12 of 30 | 0.34 | 1 of 15 |
+| 0.1 | none | 99% of 101 | 86% | 31 | 0.023 | 4 | 5 of 28 | 0.13 | 1 of 15 |
+| 0.1 | 0.75 | 100% of 100 | 86% | 31 | 0.030 | 3 | 16 of 28 | 0.17 | 1 of 15 |
+| 0.35 | none | 99% of 108 | 92% | 33 | 0.071 | 0 | 5 of 30 | 0.37 | 1 of 15 |
+| 0.35 | 0.75 | 99% of 105 | 92% | 33 | 0.079 | 0 | 12 of 30 | 0.36 | 0 of 15 |
+| 0.5 | none | 100% of 106 | 92% | 33 | 0.083 | 0 | 6 of 30 | 0.39 | 0 of 15 |
+| 0.5 | 0.75 | 96% of 106 | 89% | 32 | 0.066 | 0 | 11 of 29 | 0.34 | 1 of 15 |
+| 0.65 | none | 98% of 108 | 89% | 32 | 0.173 | 0 | | 0.35 | 1 of 15 |
+| 0.65 | 0.75 | 98% of 104 | 69% | 25 | 0.201 | 0 | | 0.38 | 0 of 15 |
+| 0.9 | none | 93% of 97 | 92% | 33 | 0.148 | 0 | | 0.41 | 0 of 15 |
+| 0.9 | 0.75 | 98% of 98 | 69% | 25 | 0.224 | 0 | | 0.39 | 0 of 15 |
+
+(At 0.65 and above every kept step rewrites two or three layers, so "stays" says nothing there.
+The seven steps under the floor at `change` 0.1 passed it on the four cycles the loop renders and
+not on the eight measured here.)
+
+- **`change` sets the depth of a step over a factor of eight**: 0.02 to 0.03 at 0.1, 0.07 to 0.08
+  at 0.35 and 0.5, 0.15 to 0.22 at 0.65 and 0.9. A person's step is 0.059.
+- **Validity does not pay for it**: 93 to 100% of candidates pass every gate at every setting,
+  the two-window and three-window edits included (target: 90%).
+- **The floor alone changed the first controller.** With the old reward its kept step measured
+  0.036 with one in seven inaudible; under the new one it is 0.062 and none is under the floor.
+- **The targets of the kickoff are met as far as distance goes**: at `change` 0.5 a kept step
+  moves the sound further than a person's (0.083 and 0.066), and eight kept steps take a set 0.34
+  to 0.39 from its opening at any `change` from 0.35 up, where two pieces of one style are 0.31
+  apart. It does not go further than that at higher settings: a set that has become another
+  piece is as far away as it gets.
+- **`focus` does what it says and no more.** At 0.75 the kept edits stay on the layer of the edit
+  before in 51 of 117 cases against 20 of 116 without it (not three in four: a step that adds or
+  drops a layer is not a stay, and two steps without a kept edit send it elsewhere). The size of a
+  step and the distance travelled show no difference that three seeds can carry.
+
+**Time.** A window is one pass of the model, and after the first window every candidate has
+its own program. The sweep ran with a call per candidate for the later windows: a two-window step
+took 12.8 s for four candidates on an idle machine. Stable-DiffCoder now denoises rows with
+different prompts in one pass (`fill_many`: rows are padded on the left and do not attend to
+their padding; a row gives the same tokens as alone when its padding is a multiple of the block
+size, and a fill of the same kind otherwise). Six fills with six contexts: 14.9 s one by one, 3.2 s
+together, all 18 valid both ways. A step of the controller, six candidates, measured with the
+judge's renders running beside it:
+
+| `change` | Model calls | Seconds a step (mean, worst of 6) | Candidates valid |
+|---|---|---|---|
+| none | 2 | 6.1 to 6.9, 12.1 | 65 of 65 |
+| 0.1 | 2, short | 2.4 to 3.0, 4.7 | 53 of 53 |
+| 0.35 and 0.5 | 2 (now 1 when the layer is rewritten) | 6.2 to 6.5, 11.5 | 133 of 135 |
+| 0.65 | 2 | 10.0 to 10.4, 15.9 | 72 of 72 |
+| 0.95 | 2 or 3 | 7.4 to 9.7, 13.2 | 70 of 70 |
+
+A step every 8 cycles is 15.5 s at 124 bpm and 11 s at 174.
+
+### What the judges say about those sessions
+
+Astra heard pairs rendered from the logs (`python -m evercycle.judge runs`, eight cycles, each
+pair in both orders; 6.52 USD for 157 pairs).
+
+**The opening against the version after twelve steps, all 36 sessions:**
+
+| | Opening better | Same | End better |
+|---|---|---|---|
+| Astra, all settings | 30 | 1 | 5 |
+| Astra, `focus` none / 0.75 | 15 / 15 | 0 / 1 | 3 / 2 |
+| Audiobox enjoyment (held out), end against opening | 24 lower | | 12 higher |
+
+Audiobox enjoyment falls from 5.94 to 5.70 on average and production quality stays (7.70, 7.72);
+the second CLAP's similarity to the style prompt falls at every setting, most at `change` 0.9
+(0.52 to 0.34 without `focus`). Astra's two orders agreed in 35 of the 36 pairs. No setting of
+`change` is an exception: the end is preferred in at most one session of three.
+
+**A kept step, the version before against the version after** (every second kept step of six
+settings, 103 pairs):
+
+| `change`, `focus` | Pairs | Better | Same | Worse | Not heard in either order |
+|---|---|---|---|---|---|
+| none, none | 16 | 4 | 6 | 6 | 6 |
+| 0.35, none | 18 | 5 | 6 | 7 | 4 |
+| 0.35, 0.75 | 18 | 6 | 5 | 7 | 2 |
+| 0.5, none | 17 | 4 | 4 | 9 | 1 |
+| 0.5, 0.75 | 17 | 3 | 8 | 6 | 6 |
+| 0.65, none | 17 | 6 | 3 | 8 | 1 |
+| all | 103 | 28 | 32 | 43 | 20 |
+
+**Where two sessions of one seed and one `change` ended, random against `focus` 0.75** (18 pairs):
+the `focus` session 9 times, the random one 6, the same 3; at `change` 0.65 the random one all
+three times.
+
+Reading it:
+
+- **The controls work and the music does not get better.** Twelve steps of this editor, chosen
+  by this reward, leave a hand-written seed worse than they found it, by a judge that hears and
+  by the held-out one, at every depth. A kept step is judged worse more often than better (43
+  against 28). A deeper step is a larger move in a direction that nobody is choosing: the reward
+  does not measure whether an edit is better (finding 1), and the editor's own taste comes from a
+  corpus with flat sound design (finding 2). Depth was never the limit; it was hiding this.
+- This is not what the first evaluation said, where the SFT editor's sessions had a higher
+  Audiobox enjoyment than the seed left alone (6.38 against 5.91, mean over 80 steps of what was
+  playing, three other sessions, the first reward). The two are not the same measurement; the
+  one here compares each session with its own opening.
+- **`focus` is not shown to help** (decision 13: kept only if it measurably helps). It is neither
+  better nor worse on where a session ends (9 against 6), and at `change` 0.5 it trades steps
+  judged worse for steps nobody hears (6 of 17 not heard, against 1), because a stay goes into a
+  string or a chain. It stays in the code as a control that is off unless asked for.
+- **What Astra hears and what the floor passes are not the same.** It did not hear 20 of the 103
+  kept steps in either order, all of them above the floor of 0.005. By the distance the loop
+  logged: of the steps between 0.02 and 0.1, a third of its answers are "none"; from 0.1 up, one
+  answer in 80. It hears two clips of 15 s one after the other, in mono, and it missed small
+  changes of timbre before (kickoff, decision 10). A person at the transition may hear more.
+  Until there are labels from a person the floor stays where the clear cases put it, and 0.1 is
+  the distance from which this judge is sure.
+
+**Which judge does a listener side with** (kickoff, step 1: the first reading of finding 1). On
+the same 103 kept steps, the change in Audiobox enjoyment and the reward of the kept step,
+against Astra's verdict:
+
+| | Agrees with Astra where Astra takes a side (71 pairs) | Rank correlation with Astra's preference (103) | Mean where Astra says better / same / worse |
+|---|---|---|---|
+| Audiobox content enjoyment, after minus before | 52 (73%) | +0.44 | +0.04 / -0.02 / -0.31 |
+| Audiobox production quality, after minus before | 43 (61%) | | +0.04 / 0.00 / -0.08 |
+| The reward of the kept step | | +0.02 | 0.987 / 0.963 / 0.989 |
+
+Two judges that share nothing (a hosted model that hears, and an aesthetics predictor trained
+on human ratings) agree with each other on three steps in four, and the reward agrees with
+neither: it gives the steps Astra calls worse the same score as the ones it calls better. A kept
+step raised Audiobox enjoyment in 42 of the 103. No person has labelled these pairs.
+
+**A listening model as the selector** (kickoff, step 6). If the reward chooses badly and
+Audiobox agrees with Astra, let Audiobox choose: `--select enjoyment` keeps, among the candidates
+that were heard, the one with the highest Audiobox enjoyment, and only when that is not below
+the version that plays. The same three seeds, twelve steps, `change` 0.35 and 0.65, critics loaded
+(`runs/depth2-enjoy`), and beside it the reward choosing with the same critics
+(`runs/depth2-reward`). Astra is the independent judge here (1.60 USD):
+
+| | Audiobox chooses | The reward chooses |
+|---|---|---|
+| Steps with a kept edit, `change` 0.35 / 0.65 | 9 of 36 / 11 of 36 | 15 of 36 / 21 of 36 |
+| Audiobox enjoyment of the last version, mean (the openings: 5.94) | 6.37 / 6.82 | 4.78 / 5.64 |
+| Astra, opening against last version: opening better / same / end better | 5 / 1 / 0 | 5 / 1 / 0 |
+| Astra, the two last versions of one seed against each other | better 3 times (all at 0.35) | better 2 times (at 0.65); the same once |
+| Astra on the kept steps: better / same / worse | 4 / 6 / 10 (all 20) | (sweep above: 28 / 32 / 43) |
+
+- **It does not rescue the sessions.** With a step kept only when Audiobox enjoys it at least as
+  much, Audiobox's number goes up, as it must, and Astra still prefers the opening in five of
+  six sessions and calls half of the kept steps worse. Choosing by a judge that is right three
+  times in four, among three candidates of which often none is an improvement, selects that
+  judge's errors.
+- **A candidate worth keeping is seldom on offer.** Under the strict rule a step was kept one
+  time in four at `change` 0.35 and one in three at 0.65. The limit is what the editor proposes:
+  a model tuned on a corpus with flat sound design, editing a seed written by hand.
+- Six sessions a side and one judge: a direction, not a measurement of size. A person has heard
+  none of it.
+
+Step times in these runs, with the critics, the merged model calls and the bench being rescored
+beside them: reward choosing, 8.6 s median at `change` 0.35 (90th percentile 16.1 s, 5 of 36
+steps longer than their eight cycles) and 10.9 s at 0.65 (15.9 s, 7 of 36).
+
+**Realtime, on an idle machine**: `evercycle jam --editor diffcoder:models/diffcoder-sft --style
+techno --critics --change 0.65 --minutes 8` (`runs/realtime-change065`). 31 steps, one every
+15.5 s at 124 bpm: a step took 6.6 s at the median, 8.5 s at the 90th percentile and 11.0 s at
+worst, so none ran past its eight cycles; the proposals of a step took 5.5 s (9.4 s at worst).
+92 of 94 candidates passed every gate and 15 steps kept an edit. The conductor asked for more
+energy in 23 of the 31 steps, and at this `change` each of those adds a layer beside the one it
+rewrites: the set went from 5 layers to the limit of 10.
+
+### The Astra loop with a floor and a writer who is told the distance
+
+Two batches with the changed loop (design.md, "A second generator"), 3.97 USD:
+
+| | First batch (20 Dec, afternoon) | `change` 0.5, 4 examples of 6 steps | `change` 0.8, 2 examples of 4 steps |
+|---|---|---|---|
+| Layers an edit touches | 1 in all 148 candidates | 1 in all 96 | 2 in all 32 |
+| Candidates not played to the listener as inaudible | (the rule did not exist; 3 kept steps were under the floor) | 6 | 0 |
+| Heard candidates called better / same / worse | 80 / 58 / 10 | 49 / 31 / 9 | 21 / 7 / 3 |
+| One kept step, median | 0.044 | 0.050 | 0.112 |
+| Kept steps called better / same | 37 / 0 | 21 / 3 | 8 / 0 |
+| From the opening after 3 steps, median | 0.12 | 0.18 | 0.16, 0.33 |
+| From the opening at the end | 0.12 | 0.22 after 6 | 0.17, 0.34 after 4 |
+| Opening layers never touched | 35 of 51 | 9 of 16 | 3 of 8 |
+| Candidates that leave the program with fewer layers | 0 | 0 | 0 |
+| Cost of a step | 0.11 USD | 0.11 USD | 0.15 USD |
+
+- **`change` steers this loop too**: at 0.8 every candidate rewrote two layers and a kept step
+  moved the sound by 0.11, twice a person's.
+- At 0.5 the step is hardly larger than before (0.050 against 0.044). The examples differ more
+  than the batches: trance and drum and bass kept steps near 0.076, techno 0.015, where from the
+  third step on the writer refined (0.007 to 0.009 a step) although each request named 0.05 as
+  the least, two of its four candidates were thrown out as inaudible in two steps running, and
+  the three kept steps the listener called "the same" are all there. Telling the writer the
+  number is not enough to make it bold.
+- The examples go further because they are longer and the floor removes the steps that do
+  nothing: 0.22 from the opening after six steps, 0.18 after three.
+- **Still no edit removes a layer**, in 276 candidates of three batches, although the request
+  says it may.
+- Whether these kept steps are better is Astra's opinion of its own choice (decision 6). Alex
+  has not heard these six examples: `runs/evolve/depth/index.html`, `runs/evolve/depth-wide/index.html`.
+
+### The bench, scored again
+
+The reward and the engine changed, so every stored generation of the bench was scored again
+(CLAUDE.md; the scores of the first reward are in `runs/bakeoff/scored-with-first-reward/`).
+Before in brackets:
+
+| Model | Valid | All gates | No audible change | Reward | Transition term |
+|---|---|---|---|---|---|
+| reference layer put back | 100.0% (100.0%) | 100.0% (99.3%) | 0.0% (0.0%) | 0.976 (0.981) | 0.968 (0.985) |
+| rule | 96.4% (95.5%) | 95.8% (94.5%) | 1.8% (1.9%) | 0.961 (0.973) | 0.935 (0.975) |
+| **SFT** (Stable-DiffCoder + LoRA, repair) | 97.1% (97.1%) | 96.6% (96.5%) | 1.4% (1.4%) | 0.971 (0.976) | 0.960 (0.977) |
+| SFT + ranked | 95.1% (95.1%) | 94.8% (94.6%) | 3.0% (3.0%) | 0.969 (0.975) | 0.954 (0.974) |
+| open-dcoder-0.5B, fine-tuned, repair | 87.4% (87.4%) | 86.9% (86.9%) | 3.9% (3.9%) | 0.969 (0.973) | 0.960 (0.974) |
+| fim5m | 45.3% (44.8%) | 45.1% (44.5%) | 1.4% (1.4%) | 0.962 (0.968) | 0.930 (0.951) |
+| zero-shot (Stable-DiffCoder, 60 items x 2) | 45.8% (45.0%) | 43.3% (42.5%) | 2.5% (2.5%) | 0.959 (0.970) | 0.947 (0.985) |
+| DreamOn-v0-7B, untuned (30 items x 2) | 25.0% (23.3%) | 25.0% (23.3%) | 23.3% (23.3%) | 0.949 (0.968) | 0.956 (1.000) |
+| open-dcoder-0.5B, untuned | 9.6% (9.2%) | 9.2% (8.9%) | 4.2% (4.2%) | 0.959 (0.965) | 0.939 (0.962) |
+
+Nothing about validity moved by more than two points, and the order of the models is what it
+was. The reward is half a point to a point lower everywhere, through the transition term,
+which no longer gives a small step full marks. It still does not separate valid candidates
+(0.949 to 0.976), and after this evening it is known not to say which of them is better.
+
+### Temperature
+
+The SFT editor on the first 40 bench items, four fills each, with repair, events only
+(`runs/bakeoff/temperature-sft.json`):
+
+| Temperature | Valid | Distinct | Valid and distinct | Distinct fills of four | Unknown sound or refused event |
+|---|---|---|---|---|---|
+| 0.3 | 96.3% | 83.1% | 80.0% | 3.33 | 3.1% |
+| 0.5 | 96.9% | 89.4% | 86.3% | 3.58 | 1.9% |
+| 0.7 (the default) | 97.5% | 93.8% | 91.2% | 3.75 | 2.5% |
+| 0.9 | 97.5% | 96.9% | 94.4% | 3.88 | 1.9% |
+| 1.1 | 96.9% | 99.4% | 96.3% | 3.98 | 1.9% |
+| 1.3 | 85.6% | 98.8% | 84.4% | 3.95 | 6.9% |
+
+Validity does not depend on the temperature between 0.3 and 1.1 and breaks above it; variety
+rises all the way. The live control runs from 0.3 to 1.1.
+

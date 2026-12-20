@@ -17,6 +17,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import audio as A
 from . import reward as R
 from .critics import canonical_style
 from .engine import EngineClient
@@ -62,6 +63,19 @@ class Config:
     min_gain: float = -0.02  # accept an edit only if it scores at least this much above staying put
     max_stale_steps: int = 3  # ...unless nothing has changed for this many steps
     seed: int | None = None
+    # How deep a step goes, 0 (one number) .. 1 (half of the layers), and where it lands, 0 (always
+    # the layer longest without an edit) .. 1 (always the layer edited last). None: the first
+    # controller's sizes, and a layer drawn at random (propose.InfillProposer).
+    change: float | None = None
+    focus: float | None = None
+    live: bool = False  # read style, energy, change, focus and temperature from the player's controls before every step
+    # What chooses among the candidates that were heard. "reward": a draw by reward, kept unless it
+    # is worse than staying put. "enjoyment": the candidate a listening model enjoys most (Audiobox
+    # content enjoyment, loaded as an observer), kept only when it is not below the version that
+    # plays; the reward is then the gate and the first sieve, and that model is no longer held out.
+    select: str = "reward"
+    min_enjoyment_gain: float = 0.0
+    temperature_of_editor: float | None = None  # sampling temperature of the model that writes (None: the adapter's own, 0.7)
 
 
 class Session:
@@ -87,7 +101,27 @@ class Session:
         # Key and tempo belong to the session. Re-estimating the key at every step lets it drift
         # as soon as few pitch classes are sounding.
         self.key = key or (self.current.sym.get("key") if self.current.sym.get("key") != "none" else None)
+        self.opening = self.current
         self._remember(self.current)
+
+    def controls(self) -> dict:
+        """What steers the next step: the configuration, with the live controls of the player
+        page laid over it when the session runs live (docs/kickoff.md, step 2). A control nobody
+        touched is absent there, and the session keeps its own value."""
+        out = {"change": self.cfg.change, "focus": self.cfg.focus, "energy": None, "style": self.style, "temperature": self.cfg.temperature_of_editor}
+        if not self.cfg.live:
+            return out
+        try:
+            live = self.engine.controls()
+        except Exception:  # the music does not stop for a control that cannot be read
+            return out
+        for k, top in (("change", 1.0), ("focus", 1.0), ("energy", 1.0), ("temperature", 1.5)):
+            v = live.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
+                out[k] = float(min(max(v, 0.0), top))
+        if isinstance(live.get("style"), str) and live["style"].strip():
+            out["style"] = live["style"].strip()[:300]
+        return out
 
     def tags(self, target: float) -> dict:
         """What the editor is told about the session: the comment header of docs/design.md."""
@@ -108,33 +142,52 @@ class Session:
 
     def step(self) -> dict:
         cfg, cur = self.cfg, self.current
-        target = self.target_energy()
+        ctl = self.controls()
+        if ctl["style"] != self.style:  # a new style text: the editor's @style tag and the prompt of the reward's style term
+            self.style = self.prompt = ctl["style"]
+        change = ctl["change"]
+        model = getattr(self.proposer, "model", None)
+        if ctl["temperature"] is not None and hasattr(model, "temperature"):
+            model.temperature = ctl["temperature"]
+        target = self.target_energy() if ctl["energy"] is None else ctl["energy"]
         gap = target - cur.energy
         hint = "grow" if gap > 0.12 else "shrink" if gap < -0.12 else "vary"
         t0 = time.monotonic()
-        proposals: list[Proposal] = self.proposer.propose(cur.code, cfg.candidates, hint=hint, key=self.key, tags=self.tags(target))
+        steer = {"change": change, "focus": ctl["focus"]} if getattr(self.proposer, "steerable", False) else {}
+        proposals: list[Proposal] = self.proposer.propose(cur.code, cfg.candidates, hint=hint, key=self.key, tags=self.tags(target), **steer)
         t_proposed = time.monotonic()
 
         # Cheap pass: events only. Most bad candidates die here without a render.
         cheap = []
         for p, r in zip(proposals, self.pool.map(lambda p: self._measure(p.code, audio=False), proposals)):
-            cheap.append((p, r, R.score(r, cur, None, target, key=self.key)))
+            s = R.score(r, cur, None, target, key=self.key, change=change)
+            if s.ok and r.same_events(cur):  # the same events with the same values: no step, and not worth a render
+                s.distance, s.audible = 0.0, False
+            cheap.append((p, r, s))
         ranked = sorted(cheap, key=lambda t: t[2].total, reverse=True)
 
         # Listening pass for the best few, rendered side by side on the engine's pages. Candidates
         # that passed the cheap gate but are not rendered have no comparable score and are left out.
-        heard = [(p, r, s) for p, r, s in ranked if s.ok][: cfg.render_top]
-        scored = [(p, r, s) for p, r, s in ranked if not s.ok]
+        heard = [(p, r, s) for p, r, s in ranked if s.ok and s.audible][: cfg.render_top]
+        scored = [(p, r, s) for p, r, s in ranked if not (s.ok and s.audible)]
         for (p, _, _), r in zip(heard, self.pool.map(lambda t: self._measure(t[0].code, audio=True), heard)):
-            scored.append((p, r, R.score(r, cur, self.history, target, key=self.key)))
+            scored.append((p, r, R.score(r, cur, self.history, target, key=self.key, change=change)))
 
         stay = R.score(cur, cur, self.history[:-1] or None, target, key=self.key)  # value of changing nothing
         valid = [(p, r, s) for p, r, s in scored if s.ok]
+        steps = [t for t in valid if t[2].audible]  # a candidate nobody could tell from what plays is no step
         chosen = None
-        if valid:
-            totals = np.array([s.total for _, _, s in valid])
+        enjoy = lambda r: ((r.observed or {}).get("aesthetics") or {}).get("CE")
+        if cfg.select == "enjoyment":
+            rated = [t for t in steps if enjoy(t[1]) is not None]
+            if rated and enjoy(cur) is not None:
+                pick = max(rated, key=lambda t: enjoy(t[1]))
+                if enjoy(pick[1]) >= enjoy(cur) + cfg.min_enjoyment_gain:  # never a step down: a set may stand still instead
+                    chosen = pick
+        elif steps:
+            totals = np.array([s.total for _, _, s in steps])
             w = np.exp((totals - totals.max()) / max(cfg.temperature, 1e-6))
-            pick = valid[self.rng.choices(range(len(valid)), weights=w.tolist())[0]]
+            pick = steps[self.rng.choices(range(len(steps)), weights=w.tolist())[0]]
             # "stay" pays no transition cost, so compare on the terms both have.
             base = float(np.mean([v for k, v in stay.terms.items() if k in ("health", "quality", "structure", "align")] or [0.0]))
             gain = float(np.mean([v for k, v in pick[2].terms.items() if k in ("health", "quality", "structure", "align")] or [0.0])) - base
@@ -143,9 +196,10 @@ class Session:
 
         record = {
             "step": self.step_no, "t": time.time(), "hint": hint, "tags": self.tags(target), "target_energy": round(target, 3),
+            "controls": {"change": change, "focus": ctl["focus"], "energy": ctl["energy"], "temperature": getattr(model, "temperature", None)},
             "energy": round(cur.energy, 3), "prev_code": cur.code, "proposals": len(proposals),
-            "valid": len(valid), "ms": round((time.monotonic() - t0) * 1000), "propose_ms": round((t_proposed - t0) * 1000),
-            "candidates": [{"op": p.op, "note": p.note, "code": p.code, "hole": p.hole, "score": s.as_dict(),
+            "valid": len(valid), "audible": len(steps), "ms": round((time.monotonic() - t0) * 1000), "propose_ms": round((t_proposed - t0) * 1000),
+            "candidates": [{"op": p.op, "note": p.note, "code": p.code, "hole": p.hole, "holes": list(p.holes) or None, "where": p.where, "score": s.as_dict(),
                             "sym": {k: v for k, v in r.sym.items() if k != "density_by_voice"} if r.ok else None,
                             "audio": r.audio, "observed": r.observed or None,
                             "chosen": chosen is not None and p.code == chosen[0].code} for p, r, s in scored],
@@ -154,10 +208,18 @@ class Session:
             p, r, s = chosen
             self.current, self.stale = r, 0
             self._remember(r)
-            record.update(accepted=True, op=p.op, note=p.note, score=s.as_dict(), code=p.code)
+            record.update(accepted=True, op=p.op, note=p.note, where=p.where, score=s.as_dict(), code=p.code)
         else:
             self.stale += 1
             record.update(accepted=False, code=cur.code)
+        if hasattr(self.proposer, "feedback"):
+            self.proposer.feedback(cur.code, chosen[0] if chosen else None)
+        # Distance travelled (docs/kickoff.md, step 0): how far this step moved the sound, and how
+        # far the session now is from its opening. `learned` says which distance it is.
+        far = self.current.emb is not None and self.opening.emb is not None
+        record["moved"] = {"step": round(chosen[2].distance, 5) if chosen and chosen[2].distance is not None else None,
+                           "from_opening": round(A.distance(self.current.emb, self.opening.emb), 5) if far else None,
+                           "learned": self.current.learned_emb}
         record["playing"] = {"observed": self.current.observed or None, "critics": self.current.critics or None,
                              "key": self.current.sym.get("key"), "in_key": in_key(self.current.sym.get("pc"), self.key)}
         if self.log:

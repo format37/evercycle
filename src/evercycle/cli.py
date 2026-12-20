@@ -47,6 +47,13 @@ def main(argv: list[str] | None = None) -> int:
     j.add_argument("--style", help="techno, electro, 'drum and bass', kraftwerk, 'hard industrial techno', ambient, lo-fi, synthwave (picks a seed in that style), or any text")
     j.add_argument("--key", help="session key, e.g. C:minor (default: estimated from the seed)")
     j.add_argument("--critics", action="store_true", help="score candidates with the learned critics as well (needs the GPU extras)")
+    j.add_argument("--change", type=float, help="how deep a step goes: 0 one number .. 0.5 one layer .. 1 half of the layers (default: the first controller's sizes)")
+    j.add_argument("--focus", type=float, help="where a step lands: 1 stays on the layer edited last, 0 moves to the one longest without an edit (default: at random)")
+    j.add_argument("--temperature", type=float, help="sampling temperature of the model editor (default: the adapter's own, 0.7; valid fills hold from 0.3 to 1.1)")
+    j.add_argument("--select", default="reward", choices=["reward", "enjoyment"],
+                   help="what chooses among the heard candidates: the reward, or Audiobox enjoyment (needs --critics; a step is kept only when enjoyment does not fall)")
+    j.add_argument("--live", action="store_true", help="read style, energy, change, focus and temperature from the player's controls before every step")
+    j.add_argument("--cycles-per-step", type=int, default=8, help="musical time between edits")
     co = sub.add_parser("corpus", help="check, normalise and tag a directory of programs (data/corpus/programs.jsonl)")
     co.add_argument("--src", default=str(PROJECT_DIR / "data/strudel-synth/answers"))
     co.add_argument("--out", default=str(PROJECT_DIR / "data/corpus/programs.jsonl"))
@@ -144,7 +151,8 @@ def main(argv: list[str] | None = None) -> int:
             if not args.fast:
                 print(f"open http://127.0.0.1:{args.port}/player.html and press Start audio")
             run_dir = PROJECT_DIR / "runs" / (args.name or time.strftime("jam-%Y%m%d-%H%M%S"))
-            cfg = Config(candidates=args.candidates, render_top=args.render_top, seed=args.seed)
+            cfg = Config(candidates=args.candidates, render_top=args.render_top, seed=args.seed, change=args.change, focus=args.focus,
+                         live=args.live, cycles_per_step=args.cycles_per_step, temperature_of_editor=args.temperature, select=args.select)
             code = _read(args.seed_file) if args.seed_file else seed_for(args.style, random.Random(args.seed))
             if args.editor == "rule":
                 proposer = RuleProposer(args.seed)
@@ -164,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
 
             def show(rec):
                 tag = f"{rec['op']}: {rec['note']}  score {rec['score']['total']:.2f}" if rec["accepted"] else "no change"
+                if rec["accepted"] and rec["moved"]["step"] is not None:
+                    tag += f"  moved {rec['moved']['step']:.3f}, {rec['moved']['from_opening']:.3f} from the opening"
                 print(f"[{rec['step']:4d}] {rec['hint']:6s} energy {rec['energy']:.2f}->{rec['target_energy']:.2f}  heard {rec['valid']}/{rec['proposals']}  {rec['ms']:5d} ms  {tag}", flush=True)
 
             try:

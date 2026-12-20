@@ -112,10 +112,88 @@ async function loadPrelude() {
   return lastEvalError ? String(lastEvalError.message || lastEvalError) : `${extraNames.length} names`;
 }
 
+// ---- the same program renders to the same audio ----
+// superdough draws random numbers for noise buffers, reverb impulse responses and the starting
+// phases of supersaw and wavetable voices, so two renders of one program differed: by as much as
+// a dropped layer for pads and noise, measured on a loudness map. The reward compares a candidate
+// with the version that plays, and that difference must be the edit and nothing else.
+// Offline renders therefore use seeded generators: on the page one per event, seeded from the
+// event itself, so that an event sounds the same whatever else the program holds; in the audio
+// worklet one per audio context. Live playback keeps the browser's generator on the page.
+function seeded(seed) {
+  let a = seed >>> 0; // mulberry32
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function hashText(text) {
+  let h = 2166136261; // FNV-1a
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+// Every value of an event as text, functions included (a callback is part of what plays).
+function fullValue(value) {
+  return JSON.stringify(value, (k, v) => (typeof v === 'function' ? String(v) : v)) ?? String(value);
+}
+// In the audio worklet every processor gets a generator of its own, seeded from what it was
+// made with (the frequency and the begin and end time of its event): the order in which the
+// voices of a chord first run is not the same in every render.
+const WORKLET_SEED = `{
+  const mulberry = (seed) => { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; };
+  const hash = (text) => { let h = 2166136261; for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 16777619); return h >>> 0; };
+  let current = mulberry(0x2f6e2b1);
+  const seen = new Map();
+  Math.random = () => current();
+  const register = registerProcessor;
+  globalThis.registerProcessor = (name, cls) => register(name, class extends cls {
+    constructor(options) {
+      const id = name + JSON.stringify((options && options.parameterData) || {}) + JSON.stringify((options && options.processorOptions) || {});
+      seen.set(id, (seen.get(id) || 0) + 1);
+      const mine = mulberry(hash(id + '|' + seen.get(id)));
+      current = mine;
+      super(options);
+      this.__random = mine;
+    }
+    process(inputs, outputs, parameters) { current = this.__random; return super.process(inputs, outputs, parameters); }
+  });
+}`;
+let workletSeedUrl;
+// Sidechain ducking. superdough sets a duck's ramps from a callback that it asks the audio clock
+// to run 10 ms before the event. Offline nothing waits for the page: the callback runs whenever
+// the page gets to it, by which time the render is past the event, so a duck landed late and
+// at another place in every render. Here the ducks are collected while events are scheduled and
+// their ramps are set once every orbit exists, at the times the live callback would use.
+function scheduleDucks(controller, ducks) {
+  for (const [targets, t, onsettime = 0, attacktime = 0.1, depth = 1] of ducks.sort((a, b) => a[1] - b[1])) {
+    const onsets = [onsettime].flat();
+    const attacks = [attacktime].flat();
+    const depths = [depth].flat();
+    [targets].flat().forEach((target, i) => {
+      const gain = controller.nodes[target]?.output?.gain;
+      if (!gain) return; // an orbit nothing plays on
+      const onset = onsets[i] ?? onsets[0];
+      const attack = Math.max(attacks[i] ?? attacks[0], 0.002);
+      gain.cancelAndHoldAtTime(Math.max(0, t - 0.01));
+      gain.exponentialRampToValueAtTime(Math.min(1, Math.max(0.01, 1 - Math.sqrt(depths[i] ?? depths[0]))), t + onset);
+      gain.exponentialRampToValueAtTime(1, t + onset + attack);
+    });
+  }
+}
+// White, pink and brown noise are made once per page, by the first event that asks, and kept.
+// Asking here, before any program does, gives every page the same three buffers.
+const NOISE = '$: s("white pink brown").gain(0.01)';
+let noiseReady = false;
+const played = new Set(); // sounds this page has rendered at least once
+
 function init(options = {}) {
   if (initPromise) return initPromise;
   initPromise = (async () => {
     mini.miniAllStrings();
+    workletSeedUrl = URL.createObjectURL(new Blob([WORKLET_SEED], { type: 'application/javascript' }));
     // Hand webaudioRepl a context of our own: when it has to create the default one it
     // registers it twice, and superdough 1.4.0 closes a context that is registered again.
     repl = webaudioRepl({
@@ -213,6 +291,7 @@ async function events(code, { cycles = 4, from = 0, maxHaps = 4096 } = {}) {
   const unknown = new Set();
   const invalid = new Set();
   const out = [];
+  const full = [];
   for (const h of haps) {
     let v = h.value;
     const p = plain(v);
@@ -237,9 +316,13 @@ async function events(code, { cycles = 4, from = 0, maxHaps = 4096 } = {}) {
     const key = soundKey(p);
     if (key && !known[key]) unknown.add(key);
     out.push({ b: h.whole.begin.valueOf(), e: h.whole.end.valueOf(), ...p, ...(midi !== undefined ? { midi } : {}) });
+    full.push(`${h.whole.begin.valueOf()}|${h.whole.end.valueOf()}|${fullValue(v)}`);
   }
   out.sort((a, b) => a.b - b.b);
-  return { ok: true, cps: r.cps, cycles, haps: out, unknownSounds: [...unknown], invalidEvents: [...invalid] };
+  // `haps` carry the controls of KEEP only. `digest` stands for every value of every event: two
+  // programs with the same tempo and digest play the same events, and render to the same audio.
+  const digest = hashText(full.sort().join('\n')).toString(16).padStart(8, '0') + full.length.toString(16);
+  return { ok: true, cps: r.cps, cycles, haps: out, digest, unknownSounds: [...unknown], invalidEvents: [...invalid] };
 }
 
 function bytesToBase64(bytes) {
@@ -292,8 +375,29 @@ function wavBytes(buffer, skip = 0, gain = 1, limit = false) {
 // The gain used and the true peak are returned either way.
 async function render(code, { cycles = 4, from = 0, sampleRate = 44100, maxPolyphony = 64, normalize = false, limit = false } = {}) {
   await init();
-  const r = await evaluateQuiet(code);
+  if (!noiseReady) {
+    noiseReady = true;
+    await render(NOISE, { cycles: 1 });
+  }
+  let r = await evaluateQuiet(code);
   if (!r.ok) return r;
+  // The first render in which a page plays a sound differs from every later one (a soundfont or
+  // a sample that is still loading): measured at -22 dB of the mix for an electric piano. So a
+  // program that names a sound this page has not played is rendered once for nothing first.
+  let fresh = [];
+  try {
+    const names = r.pattern.queryArc(from, from + cycles, { _cps: r.cps }).filter((h) => h.hasOnset()).map((h) => h.value && typeof h.value === 'object' && soundKey(h.value));
+    fresh = [...new Set(names)].filter((k) => k && !played.has(k));
+  } catch {
+    // the render below reports what is wrong with the pattern
+  }
+  if (fresh.length) {
+    fresh.forEach((k) => played.add(k));
+    await render(code, { cycles, from, sampleRate, maxPolyphony });
+    r = await evaluateQuiet(code);
+    if (!r.ok) return r;
+  }
+  const browserRandom = Math.random;
   const t0 = performance.now();
   const seconds = cycles / r.cps;
   // Events start a little after time zero and that lead-in is cut from the result: sidechain
@@ -307,28 +411,37 @@ async function render(code, { cycles = 4, from = 0, sampleRate = 44100, maxPolyp
     const live = webaudio.getAudioContext();
     if (live.state !== 'closed') await live.close();
     const ctx = new OfflineAudioContext(2, Math.max(1, Math.ceil((seconds + lead) * sampleRate)), sampleRate);
+    await ctx.audioWorklet.addModule(workletSeedUrl); // before superdough's worklets: it wraps their registration
     webaudio.setAudioContext(ctx);
     webaudio.setSuperdoughAudioController(null); // superdough makes a fresh one on this context
     await webaudio.initAudio({ maxPolyphony, multiChannelOrbits: false });
+    const controller = webaudio.getSuperdoughAudioController();
+    const ducks = [];
+    controller.duck = (...args) => ducks.push(args);
     // Ascending onset order matters for controls that depend on graph state, such as `cut`.
     const haps = r.pattern
       .queryArc(from, from + cycles, { _cps: r.cps })
       .filter((h) => h.hasOnset())
       .sort((a, b) => a.whole.begin.valueOf() - b.whole.begin.valueOf());
     events = haps.length;
+    const seen = new Map(); // two events that are the same in everything still get different seeds
     for (const hap of haps) {
       try {
         hap.ensureObjectValue();
+        const id = `${hap.whole.begin.valueOf()}|${fullValue(hap.value)}`;
+        seen.set(id, (seen.get(id) || 0) + 1);
+        Math.random = seeded(hashText(`${id}|${seen.get(id)}`));
         const t = (hap.whole.begin.valueOf() - from) / r.cps + lead;
         await webaudio.superdough(hap.value, t, hap.duration / r.cps, r.cps, t); // waits for samples to load
       } catch (err) {
         failures.push(String(err.message || err));
       }
     }
+    scheduleDucks(controller, ducks);
     // A reverb's impulse response is generated asynchronously after the first event that uses
     // it; rendering before it exists would leave the reverb out.
     timing.schedule = Math.round(performance.now() - t0);
-    const orbits = Object.values(webaudio.getSuperdoughAudioController().nodes || {});
+    const orbits = Object.values(controller.nodes || {});
     const deadline = performance.now() + 5000;
     while (orbits.some((o) => o.reverbNode && !o.reverbNode.buffer) && performance.now() < deadline) {
       await new Promise((done) => setTimeout(done, 5));
@@ -338,6 +451,7 @@ async function render(code, { cycles = 4, from = 0, sampleRate = 44100, maxPolyp
   } catch (err) {
     return { ok: false, error: `render: ${err.message || err}` };
   } finally {
+    Math.random = browserRandom;
     webaudio.setAudioContext(null);
     webaudio.setSuperdoughAudioController(null);
     webaudio.resetGlobalEffects();

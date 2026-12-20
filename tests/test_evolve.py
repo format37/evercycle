@@ -133,7 +133,7 @@ def test_palette_names_only_what_the_engine_has():
 
 def test_direction_takes_controls():
     d = E.Direction(style="techno").updated({"instruction": " open the filter ", "energy": 3, "change": "x", "style": "", "volume": 11})
-    assert (d.style, d.instruction, d.energy, d.change) == (None, "open the filter", 1.0, 0.35) and d.asks
+    assert (d.style, d.instruction, d.energy, d.change) == (None, "open the filter", 1.0, 0.5) and d.asks
     assert not E.Direction(style="house").asks and "120-126 bpm" in E.Direction(style="house").style_line()
     assert "one number" in E.Direction(change=0.1).edit_size() and "two layers" in E.Direction(change=0.7).edit_size()
 
@@ -237,6 +237,53 @@ def test_rejected_edits_are_not_heard_and_the_writer_is_told(tmp_path):
     assert all(c["astra"] is None and not c["score"]["ok"] for c in rec["candidates"] if c["failed"])
     assert len([b for b in astra.bodies if b["text"]["format"]["name"] == "edits"]) == 1, "two candidates are enough to choose from"
     assert ev.last["tried"][0] == {"note": "broken", "fate": "rejected by the engine", "why": "eval: nope is not a function"}
+
+
+def test_an_edit_nobody_could_hear_is_not_a_candidate(tmp_path):
+    edits = [{"note": "another note name, the same sound", "changes": [{"layer": 3, "code": "// bass\n$: note(\"c3\").tone(330)"}]},
+             {"note": "a new tone", "changes": [{"layer": 3, "code": "// bass\n$: note(\"c2\").tone(700)"}]},
+             {"note": "a lead", "changes": [{"layer": 4, "code": "// lead\n$: note(\"c5\").tone(900)"}]}]
+    astra = FakeAstra(edits=edits)
+    ev = evolution(tmp_path, astra, cfg=E.Config(iterations=2, candidates=3, seed=3))
+    ev.run()
+    recs = steps(ev)
+    silent = recs[1]["candidates"][0]
+    assert silent["failed"][0].startswith("no audible change: it moved the sound by 0.000") and silent["astra"] is None and silent["moved"] == 0.0
+    assert recs[1]["valid"] == 2 and all(c["moved"] > ev.floor for c in recs[1]["candidates"][1:])
+    kept = next(c for c in recs[1]["candidates"] if c["chosen"])
+    assert recs[1]["moved"] == {"step": kept["moved"], "from_opening": kept["moved"]}
+    # the writer cannot hear: the next request carries what was measured and what is asked
+    ask = [b["input"][1]["content"][0]["text"] for b in astra.bodies if b["text"]["format"]["name"] == "edits"][1]
+    assert f"How far each kept edit moved the sound (the share of the loudness map over time and frequency that changed): {kept['moved']:.3f}; the set is now" in ask
+    assert "rejected by the engine: another note name, the same sound (no audible change" in ask and "heard and not kept (better than before): a new tone (moved the sound by 0." in ask
+    assert "should move the sound by 0.050 or more, and an edit under 0.005 is thrown away unheard" in ask and "An edit may remove a layer" in ask
+    summary = json.loads((ev.out / "summary.json").read_text())
+    assert summary["states"][0]["from_opening"] == 0.0 and summary["states"][1]["moved"] == round(kept["moved"], 4)
+    assert "Distance travelled: a kept edit moved the sound by" in (E.report(ev.out.parent).parent / "README.md").read_text()
+
+
+def test_the_same_is_not_kept_while_another_is_better(tmp_path):
+    class Lukewarm(FakeAstra):
+        """Scores the highest tone best and calls it the same as before; the others are better."""
+
+        def __call__(self, body, key, timeout):
+            status, res, headers = super().__call__(body, key, timeout)
+            if body["text"]["format"]["name"] == "pick":
+                answer = json.loads(res["output"][0]["content"][0]["text"])
+                for label, c in answer["candidates"].items():
+                    c["vs_now"] = "same" if label == answer["best"] else self.verdict
+                res["output"][0]["content"][0]["text"] = json.dumps(answer)
+            return status, res, headers
+
+    ev = evolution(tmp_path, Lukewarm(), cfg=E.Config(iterations=1, seed=1))
+    ev.run()
+    rec = steps(ev)[1]
+    tones = sorted(rec["candidates"], key=lambda c: -c["astra_score"])
+    assert tones[0]["astra"]["vs_now"] == "same" and not tones[0]["chosen"] and tones[1]["chosen"] and tones[1]["astra"]["vs_now"] == "better"
+    ev = evolution(tmp_path / "all-same", FakeAstra(verdict="same"), cfg=E.Config(iterations=1, seed=1))
+    ev.run()
+    rec = steps(ev)[1]
+    assert rec["accepted"] and max(rec["candidates"], key=lambda c: c["astra_score"])["chosen"], "with nothing better, the best of the same still moves the set on"
 
 
 def test_too_few_candidates_are_asked_for_again(tmp_path):

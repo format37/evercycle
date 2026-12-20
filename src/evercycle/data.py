@@ -167,7 +167,7 @@ def same_events(a: dict[str, Any], b: dict[str, Any]) -> bool:
 # --- header tags --------------------------------------------------------------------------
 
 TAG = re.compile(r"^// @(\w+) (.*)$")
-TAG_ORDER = ("style", "key", "cpm", "energy", "intent")
+TAG_ORDER = ("style", "key", "cpm", "energy", "intent", "last")
 
 
 def header(tags: dict[str, Any]) -> str:
@@ -181,6 +181,10 @@ def header(tags: dict[str, Any]) -> str:
             v = f"{float(v):.1f}"
         elif k == "cpm":
             v = f"{float(v):g}"
+        elif k == "last":  # the edits before this one, newest last: the session's memory (a list of notes, or one line)
+            v = "; ".join(" ".join(str(x).split()).rstrip(".;") for x in ([v] if isinstance(v, str) else v) if str(x).strip())[:240]
+            if not v:
+                continue
         lines.append(f"// @{k} {v}\n")
     return "".join(lines)
 

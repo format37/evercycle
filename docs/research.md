@@ -1,4 +1,4 @@
-# Research summary (19 December 2026, with findings from the GPU session of 20 December)
+# Research summary (19 December 2026, with findings from the sessions of 20 December)
 
 Sources: one Perplexity deep-research run (full report with links in
 [research-perplexity-2026-12-19.md](research-perplexity-2026-12-19.md)) plus direct reads of the pages
@@ -193,3 +193,44 @@ top slice, fine-tune, repeat. dLLM's diffu-GRPO on a 0.6B model is the place to 
     (120 and 140 bpm).
 - Closest precedent for our reward: SMART fine-tunes a *symbolic* piano generator with GRPO using
   Audiobox content-enjoyment of rendered 10 s excerpts (reported).
+
+## 6. What an offline render of Strudel is not (found 20 Dec, evening; all checked by rendering)
+
+The reward compares a render of a candidate with a render of the version that plays, so a render
+has to be a function of the program. In superdough 1.4.0 it is not, for these reasons, each read
+in `engine/node_modules/superdough` and confirmed by rendering one program twice:
+
+- **Random numbers.** `noise.mjs` fills its white, pink and brown buffers with `Math.random` the
+  first time a page asks for one and keeps them, and makes `crackle` anew for every event;
+  `reverbGen.mjs` draws the noise of every reverb impulse response; the supersaw and wavetable
+  oscillators in `worklets.mjs` start each voice at a random phase. A supersaw chord rendered
+  twice differed by more than its own level (+3 dB of residual), a sawtooth through reverb or a
+  noise layer by about the same.
+- **Sidechain ducking is timed by a callback.** `duck` in `superdoughoutput.mjs` asks the audio
+  clock to call it back 10 ms before the event and sets the gain ramps then, from
+  `currentTime`. In an `OfflineAudioContext` rendering does not wait for the page: the callback
+  runs when the page gets to it and the ramps land wherever the render has reached. A kick
+  ducking a bass rendered twice differed by -18 dB of the mix, and the duck was late both times.
+- **The first render of a sound is not like the later ones.** A soundfont or sample that is
+  still loading plays differently in the render that loads it: -22 dB of residual for
+  `gm_epiano1` between the first render on a page and every later one, which are identical.
+- A wavetable (`wt_*`) is a stronger case of the same: the first render on a page that loads the
+  table differs from all later ones by more than the signal. Not fixed; 17 of 14,200 corpus
+  programs use one.
+
+What the engine does about it is in design.md ("Renders are the same twice"). After the fix the
+sixteen seeds and the Astra loop's thirteen last versions render to the same samples on four
+pages at once (residual under -100 dB; the float sum of a chord's voices is the rest).
+
+Two things follow for anything measured before 20 Dec, 18:00: the audio clips kept by the Astra
+loop and by `sessions audition` come from renders that were not repeatable, so distances between
+those clips include the difference between two renders (up to 0.06 on the loudness map for
+programs with supersaws, reverb and ducking); and every render of a ducked program had its ducks
+in the wrong place. `evercycle.travel` renders from the logged code for that reason.
+
+**The events the engine lists are not all of an event.** `/events` returns a fixed set of
+controls per event (`KEEP` in `entry.mjs`: sound, note, gain, cutoff, room, delay, envelope and a
+few more). Two programs that differ only in `lpenv`, `fm`, `duckdepth` or any other
+control outside that set list the same events. The response now carries `digest`, a hash of
+every value of every event; equal digests and equal tempo mean equal audio.
+

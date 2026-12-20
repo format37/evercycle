@@ -234,8 +234,8 @@ class MaskedLM:
 
 CANVASES = {
     # untuned checkpoints fill every position, so they get several sizes; tuned ones pad the tail
-    False: {"layer": (32, 48, 64, 96), "string": (8, 16, 24), "chain": (16, 32, 48)},
-    True: {"layer": (96, 64, 128), "string": (32, 16), "chain": (64, 48)},
+    False: {"layer": (32, 48, 64, 96), "string": (8, 16, 24), "chain": (16, 32, 48), "number": (4, 8)},
+    True: {"layer": (96, 64, 128), "string": (32, 16), "chain": (64, 48), "number": (16,)},
 }
 
 

@@ -18,11 +18,16 @@ from .critics import beatless
 @dataclass(frozen=True)
 class Proposal:
     code: str
-    op: str  # add | drop | vary | rewrite
+    op: str  # add | drop | vary | rewrite | several
     note: str
     # What a model wrote and where: (prefix, fill, suffix, kind), with prefix + fill + suffix == code.
     # Logged with every candidate so that scored rollouts can be turned back into training examples.
     hole: tuple[str, str, str, str] | None = None
+    # An edit of several windows is filled one window after another, each with the fills before it
+    # in place: every hole in that order. `hole` is the last of them, the one that gives `code`.
+    holes: tuple[tuple[str, str, str, str], ...] = ()
+    # Where the step landed: stay (on the layer the edit before wrote) | move | several | new | drop.
+    where: str | None = None
 
 
 class Proposer(Protocol):
@@ -202,13 +207,38 @@ def missing_roles(code: str, style: str | None = None) -> list[str]:
     return [name for name, words in wanted if not any(w in text for w in words)] or [name for name, _ in wanted]
 
 
+# How many candidates a step can afford with a model that fills one context at a time: after the
+# first window every candidate has its own program, so an edit of several windows costs a call per
+# candidate and window (docs/kickoff.md, step 0). A model that fills rows with different contexts
+# in one pass (`batches_rows`) keeps all its candidates.
+def affordable(k: int, windows: int) -> int:
+    return k if windows <= 1 else max(2, round(k * 2 / 3)) if windows == 2 else max(2, k // 2)
+
+
+SMALL = ("number", "string", "chain")  # holes inside a layer, smallest first
+
+
 class InfillProposer:
     """Turns a fill-in-the-middle model into an editor. The controller decides where to edit and
     what kind of thing goes there (published results show masked diffusion LMs fill a known
     region well and choose regions poorly); the model writes the block.
 
-    grow: add a layer, with a role comment as the hint. vary: rewrite a layer, re-mask part of
-    it, or refill one pattern string or effect chain. shrink: drop a layer (no model needed)."""
+    `change` (0..1) is how deep a step goes:
+
+        0   .. 0.2   one window: one number, one string or one method chain
+        0.2 .. 0.5   one window: part of a layer re-masked (strength 0.25 rising to 0.9) or the
+                     whole layer; a layer added or dropped when the conductor asks for it
+        0.5 .. 0.8   two windows: two layers, or a layer and a new or dropped one
+        0.8 .. 1     up to half of the layers rewritten, with a layer added or dropped
+
+    Without it (None) the first controller's sizes apply: a new layer when growing, otherwise two
+    of: re-mask 25-60% of a layer, rewrite a layer, refill one string, refill one chain.
+
+    `focus` (0..1) is where a step lands: with that probability on the layer the last kept edit
+    wrote, with smaller holes when `change` allows; otherwise on the layer that has gone longest
+    without an edit. Without it (None) the layer is drawn at random."""
+
+    steerable = True  # takes `change` and `focus`, and wants `feedback` after every step
 
     def __init__(self, model, seed: int | None = None, max_layers: int = 10):
         self.max_layers = max_layers  # the reward's size gate: adding beyond it can never pass
@@ -220,74 +250,260 @@ class InfillProposer:
             model.infill = lambda prefix, suffix, n, kind="layer": fn(prefix, suffix, n)
         self.model = model
         self.rng = random.Random(seed)
+        # What the controller remembers of the session: when each layer that plays was last
+        # written by a kept edit, which layers the last kept edit wrote, and how many steps have
+        # passed since without one.
+        self.steps = 0
+        self.edited: dict[str, int] = {}
+        self.last: tuple[str, ...] = ()
+        self.misses = 0
+
+    def feedback(self, old: str, kept: Proposal | None) -> None:
+        """Told after every step what became of it: the proposal that was kept, or None."""
+        self.steps += 1
+        if kept is None:
+            self.misses += 1
+            return
+        playing = set(B.bodies(kept.code))
+        self.edited = {t: n for t, n in self.edited.items() if t in playing}
+        self.last = tuple(B.edit(old, kept.code)["added"])
+        self.edited.update({t: self.steps for t in self.last})
+        self.misses = 0
 
     def _head(self, tags: dict | None, intent: str) -> str:
         from . import data as D
 
         return D.header({**(tags or {}), "intent": intent})
 
-    def propose(self, code: str, k: int, hint: str = "vary", key: str | None = None, tags: dict | None = None) -> list[Proposal]:
-        blocks = B.split(code)
-        idx = [i for i in B.layers(blocks) if not blocks[i].muted]
-        out: dict[str, Proposal] = {}
-        if hint == "shrink" and len(idx) > 2:
-            free = droppable(blocks, idx)
-            for i in self.rng.sample(free, min(k, len(free))):
-                c = B.join(B.remove(blocks, i))
-                out[c] = Proposal(c, "drop", f"drop {blocks[i].comment or 'layer'}")
-            return list(out.values())
-        if (hint == "grow" and len(idx) < self.max_layers) or len(idx) < 2:
-            self._grow(code, k, tags, out)
-        else:  # vary; also "grow" at the layer limit, where more energy has to come from what is there
-            modes = self.rng.sample(["remask", "remask", "rewrite", "string", "chain"], 2)
-            for mode, n in zip(modes, (k - k // 2, k // 2)):
-                if n:
-                    self._vary(code, blocks, idx, mode, n, tags, out)
-        out.pop(code, None)
-        return list(out.values())
+    # -- where
 
-    def _grow(self, code: str, k: int, tags: dict | None, out: dict[str, Proposal]) -> None:
-        base = code if code.endswith("\n") else code + "\n"
-        if not base.endswith("\n\n"):
-            base += "\n"
-        roles = missing_roles(code, (tags or {}).get("style"))
-        picks = self.rng.sample(roles, min(len(roles), 2 if k >= 4 else 1))
-        share = [k // len(picks) + (1 if j < k % len(picks) else 0) for j in range(len(picks))]
-        for role, n in zip(picks, share):
-            prefix = base + f"// {role}\n"
-            for f in self.model.infill(self._head(tags, "grow") + prefix, "", n, "layer"):
-                if f.strip():
-                    f = f if f.endswith("\n") else f + "\n"
-                    out[prefix + f] = Proposal(prefix + f, "add", f"add {role}", (prefix, f, "", "layer"))
+    def _places(self, blocks: list, idx: list[int], focus: float | None, m: int = 1) -> tuple[list[int], str]:
+        """`m` different layers to edit, the first chosen by the focus policy, and whether that
+        first one is the layer of the edit before (stay) or another (move)."""
+        text = {i: B.fold(blocks[i].body) for i in idx}
+        here = [i for i in idx if text[i] in self.last]
+        age = lambda i: self.edited.get(text[i], 0)
+        if focus is None:
+            order = self.rng.sample(idx, len(idx))
+        else:
+            order = sorted(self.rng.sample(idx, len(idx)), key=age)  # longest without an edit first, ties in random order
+            # Two steps in a row with nothing kept: the place is not giving anything, move on.
+            if here and self.misses < 2 and self.rng.random() < focus:
+                first = self.rng.choice(here)
+                order = [first] + [i for i in order if i != first]
+            else:
+                order = [i for i in order if i not in here] + [i for i in order if i in here]
+        return order[:m], "stay" if order[0] in here else "move"
 
-    def _vary(self, code: str, blocks: list, idx: list[int], mode: str, n: int, tags: dict | None, out: dict[str, Proposal]) -> None:
+    # -- one window
+
+    def _hole(self, code: str, w: tuple) -> tuple[str, str, str, str] | None:
+        """Where window `w` is in `code`: (prefix, suffix, kind of hole, what is there now), or
+        None when the program has no such place (a layer that is gone, or one without a number)."""
         from . import examples as E
 
-        head = self._head(tags, "vary")
-        if mode in ("string", "chain"):
-            ex = (E.string_example if mode == "string" else E.chain_example)(code, "", self.rng)
-            if ex is None:
-                mode = "remask"
-            else:
-                for f in self.model.infill(head + ex.prefix, ex.suffix, n, mode):
-                    if f.strip() and f != ex.target:
-                        c = ex.prefix + f + ex.suffix
-                        out[c] = Proposal(c, "vary", f"new {'pattern' if mode == 'string' else 'sound chain'}", (ex.prefix, f, ex.suffix, mode))
-                return
-        i = self.rng.choice(idx)
+        if w[0] == "add":
+            base = code if code.endswith("\n") else code + "\n"
+            if not base.endswith("\n\n"):
+                base += "\n"
+            return base + f"// {w[1]}\n", "", "layer", ""
+        blocks = B.split(code)
+        i = next((j for j, b in enumerate(blocks) if b.kind == "layer" and b.text == w[1]), None)
+        if i is None:
+            return None
+        if w[0] in SMALL:
+            ex = E.MAKERS[w[0]](code, "", self.rng, index=i)
+            return (ex.prefix, ex.suffix, w[0], ex.target) if ex else None
         prefix, suffix = B.infill_context(blocks, i)
         old = blocks[i].body
         tail = old[len(old.rstrip("\n")) + 1 :]  # blank lines after the statement stay in place
-        what = blocks[i].comment or "layer"
-        if mode == "remask":
-            strength = self.rng.uniform(0.25, 0.6)
-            fills = self.model.vary(head + prefix, old.rstrip("\n") + "\n", tail + suffix, n, strength, "layer")
-            note = f"vary {what}"
+        return prefix, tail + suffix, "layer", old.rstrip("\n") + "\n"
+
+    @staticmethod
+    def _splice(hole: tuple[str, str, str, str], fill: str) -> tuple[str, tuple] | None:
+        """The program with a fill in its hole, or None for a fill that is empty or puts back what was there."""
+        prefix, suffix, kind, old = hole
+        if not fill.strip() or fill.strip() == old.strip() or (kind != "layer" and fill == old):
+            return None
+        if kind == "layer" and not fill.endswith("\n"):
+            fill += "\n"
+        return prefix + fill + suffix, (prefix, fill, suffix, kind)
+
+    def _window(self, code: str, w: tuple, n: int, tags: dict | None) -> list[tuple[str, tuple | None]]:
+        """`n` versions of one window of one program, in one model call: [(new code, hole)]."""
+        if w[0] == "drop":  # no model needed, and one result whatever n is
+            blocks = B.split(code)
+            i = next((j for j, b in enumerate(blocks) if b.kind == "layer" and b.text == w[1]), None)
+            return [(B.join(B.remove(blocks, i)), None)] if i is not None else []
+        hole = self._hole(code, w)
+        if hole is None:
+            return []
+        prefix, suffix, kind, old = hole
+        head = self._head(tags, "grow" if w[0] == "add" else "vary")
+        if w[0] == "remask":  # with `strength` only that share of the layer's tokens is written again
+            fills = self.model.vary(head + prefix, old, suffix, n, w[2], "layer")
         else:
-            fills = self.model.infill(head + prefix, tail + suffix, n, "layer")
-            note = f"rewrite {what}"
-        for f in fills:
-            if f.strip() and f.strip() != old.strip():
-                f = f if f.endswith("\n") else f + "\n"
-                c = prefix + f + tail + suffix
-                out[c] = Proposal(c, "vary" if mode == "remask" else "rewrite", note, (prefix, f, tail + suffix, "layer"))
+            fills = self.model.infill(head + prefix, suffix, n, kind)
+        return [x for x in (self._splice(hole, f) for f in fills) if x]
+
+    def _window_each(self, codes: list[str], w: tuple, tags: dict | None) -> list[tuple[str, tuple | None] | None]:
+        """One version of the window for each of several programs. A model that can fill rows
+        with different contexts together (`infill_many`) does it in one call."""
+        if w[0] in ("drop", "remask"):
+            return [(self._window(c, w, 1, tags) or [None])[0] for c in codes]
+        holes = [self._hole(c, w) for c in codes]
+        head = self._head(tags, "grow" if w[0] == "add" else "vary")
+        jobs = [(head + h[0], h[1]) for h in holes if h]
+        kind = next((h[2] for h in holes if h), "layer")
+        many = getattr(self.model, "infill_many", None)
+        fills = iter(many(jobs, kind) if many else [(self.model.infill(pre, suf, 1, kind) or [""])[0] for pre, suf in jobs])
+        return [self._splice(h, next(fills)) if h else None for h in holes]
+
+    def _run(self, code: str, plan: list[tuple], n: int, tags: dict | None, where: str, out: dict[str, Proposal]) -> None:
+        """Carry out a plan of windows for `n` candidates. The first window the model fills is one
+        call for all of them, with one context. From then on every candidate has its own program:
+        each later window is filled for all of them together where the model can, else one by one.
+        A candidate that loses a window is dropped."""
+        rows, fanned = [(code, [])], False
+        for w in plan:
+            if fanned or w[0] == "drop":
+                got = self._window_each([c for c, _ in rows], w, tags)
+                rows = [(g[0], holes + ([g[1]] if g[1] else [])) for (_, holes), g in zip(rows, got) if g]
+            else:
+                rows = [(c2, holes + ([h] if h else [])) for c, holes in rows for c2, h in self._window(c, w, n, tags)[:n]]
+                fanned = True
+        for c, holes in rows:
+            self._emit(c, holes, plan, where, out)
+
+    def _run_all(self, code: str, plans: list[tuple[list[tuple], int, str]], tags: dict | None, out: dict[str, Proposal]) -> None:
+        """Several plans (windows, candidates, where) at once. A model that fills rows with
+        different contexts in one pass gets one call for each window position, with every
+        candidate of every plan in it; another model gets the plans one after another."""
+        fill = getattr(self.model, "fill_many", None) if getattr(self.model, "batches_rows", False) else None
+        if fill is None:
+            for plan, n, where in plans:
+                self._run(code, plan, n, tags, where, out)
+            return
+        rows = [{"plan": k, "code": code, "holes": []} for k, (_, n, _) in enumerate(plans) for _ in range(n)]
+        for at in range(max(len(plan) for plan, _, _ in plans)):
+            jobs, owners = [], []
+            for row in rows:
+                plan = plans[row["plan"]][0]
+                if row["code"] is None or at >= len(plan):
+                    continue
+                w = plan[at]
+                if w[0] == "drop":
+                    got = self._window(row["code"], w, 1, tags)
+                    row["code"] = got[0][0] if got else None
+                    continue
+                hole = self._hole(row["code"], w)
+                if hole is None or hole[2] != "layer":  # the small holes have lengths of their own and are single windows
+                    row["code"] = None
+                    continue
+                again = w[0] == "remask"
+                jobs.append({"prefix": self._head(tags, "grow" if w[0] == "add" else "vary") + hole[0], "suffix": hole[1],
+                             "old": hole[3] if again else None, "strength": w[2] if again else None})
+                owners.append((row, hole))
+            for (row, hole), f in zip(owners, fill(jobs, "layer") if jobs else []):
+                got = self._splice(hole, f)
+                row["code"] = got[0] if got else None  # a candidate that loses a window is dropped
+                if got:
+                    row["holes"].append(got[1])
+        for row in rows:
+            if row["code"]:
+                plan, _, where = plans[row["plan"]]
+                self._emit(row["code"], row["holes"], plan, where, out)
+
+    def _emit(self, code: str, holes: list[tuple], plan: list[tuple], where: str, out: dict[str, Proposal]) -> None:
+        names = {"add": "add", "drop": "drop", "remask": "vary", "rewrite": "rewrite", "number": "new number in", "string": "new pattern in", "chain": "new sound chain in"}
+        what = lambda w: w[1] if w[0] == "add" else (B.split(w[1])[0].comment or "layer")
+        note = " + ".join(f"{names[w[0]]} {what(w)}" for w in plan)
+        op = "several" if len(plan) > 1 else {"add": "add", "drop": "drop", "rewrite": "rewrite"}.get(plan[0][0], "vary")
+        out.setdefault(code, Proposal(code, op, note, holes[-1] if holes else None, tuple(holes) if len(holes) > 1 else (), where))
+
+    # -- one step
+
+    def propose(self, code: str, k: int, hint: str = "vary", key: str | None = None, tags: dict | None = None,
+                change: float | None = None, focus: float | None = None) -> list[Proposal]:
+        blocks = B.split(code)
+        idx = [i for i in B.layers(blocks) if not blocks[i].muted]
+        out: dict[str, Proposal] = {}
+        rng = self.rng
+        layer = lambda i: blocks[i].text
+        grow = (hint == "grow" and len(idx) < self.max_layers) or len(idx) < 2
+        shrink = hint == "shrink" and len(idx) > 2 and not grow
+        roles = missing_roles(code, (tags or {}).get("style"))
+        halves = (k - k // 2, k // 2)
+        c = None if change is None else min(max(float(change), 0.0), 1.0)
+
+        if len(idx) < 2 or (grow and (c is None or 0.2 < c <= 0.5)):  # one new layer, under one or two role comments
+            picks = rng.sample(roles, min(len(roles), 2 if k >= 4 else 1))
+            share = [k // len(picks) + (1 if j < k % len(picks) else 0) for j in range(len(picks))]
+            for role, n in zip(picks, share):
+                self._run(code, [("add", role)], n, tags, "new", out)
+        elif shrink and (c is None or 0.2 < c <= 0.5):  # no model needed
+            free = droppable(blocks, idx)
+            for i in rng.sample(free, min(k, len(free))):
+                self._run(code, [("drop", layer(i))], 1, tags, "drop", out)
+        elif c is None:  # vary; also "grow" at the layer limit, where more energy has to come from what is there
+            (i,), where = self._places(blocks, idx, focus)
+            for mode, n in zip(rng.sample(["remask", "remask", "rewrite", "string", "chain"], 2), halves):
+                plan = [("remask", layer(i), rng.uniform(0.25, 0.6))] if mode == "remask" else [(mode, layer(i))]
+                if n and not self._try(code, plan, n, tags, where, out):
+                    self._run(code, [("remask", layer(i), rng.uniform(0.25, 0.6))], n, tags, where, out)
+        elif c <= 0.2:  # one small hole; the conductor's wish reaches the model through the header tags
+            (i,), where = self._places(blocks, idx, focus)
+            for kind, n in zip(rng.sample(SMALL, 2), halves):
+                if n and not self._try(code, [(kind, layer(i))], n, tags, where, out):
+                    self._run(code, [("remask", layer(i), 0.25)], n, tags, where, out)
+        elif c <= 0.5:  # one layer, more of it as `change` rises
+            (i,), where = self._places(blocks, idx, focus)
+            strength = 0.25 + (c - 0.2) / 0.3 * 0.65
+            # Staying on a layer means going deeper into it: one of its strings or its chain.
+            second = [(rng.choice(("string", "chain")), layer(i))] if where == "stay" and focus is not None else [("rewrite", layer(i))]
+            if second[0][0] == "rewrite" and getattr(self.model, "batches_rows", False):  # both halves in one call
+                self._run_all(code, [([("remask", layer(i), strength)], halves[0], where), (second, halves[1], where)], tags, out)
+            else:
+                if halves[0]:
+                    self._run(code, [("remask", layer(i), strength)], halves[0], tags, where, out)
+                if halves[1] and not self._try(code, second, halves[1], tags, where, out):
+                    self._run(code, [("rewrite", layer(i))], halves[1], tags, where, out)
+        else:  # several windows
+            free = droppable(blocks, idx)
+            together = getattr(self.model, "batches_rows", False)  # then more candidates cost no more calls
+            if c <= 0.8:
+                # Two plans, so that the reward has places to choose from: both start on the layer
+                # the focus policy names, and differ in the second window.
+                order, _ = self._places(blocks, idx, focus, 3)
+                first = lambda i: ("rewrite", layer(i)) if rng.random() < 0.5 else ("remask", layer(i), 0.9)
+                others = order[1:] or order
+                plans = []
+                for j in (others[0], others[-1]):
+                    i = order[0] if j != order[0] else others[0]
+                    spare = [d for d in free if d not in (i, j)] or [d for d in free if d != i]
+                    if grow:
+                        plans.append([first(i if not plans else j), ("add", rng.choice(roles))])
+                    elif shrink and spare:
+                        plans.append([("drop", layer(rng.choice(spare))), first(i if not plans else j)])
+                    else:
+                        plans.append([first(i), ("rewrite", layer(j))] if i != j else [first(i)])
+                n = k if together else affordable(k, 2)
+                self._run_all(code, [(plan, m, "several") for plan, m in zip(plans, (n - n // 2, n // 2)) if m], tags, out)
+            else:
+                picks, _ = self._places(blocks, idx, focus, max(2, len(idx) // 2))
+                plan: list[tuple] = [("rewrite", layer(i)) for i in picks]
+                rest = [d for d in free if d not in picks]
+                extra = "add" if grow else "drop" if shrink else rng.choice(("add", "drop", "none"))
+                if extra == "add" and len(idx) < self.max_layers:
+                    plan.append(("add", rng.choice(roles)))
+                elif extra == "drop" and rest and len(idx) > 2:
+                    plan.insert(0, ("drop", layer(rng.choice(rest))))
+                self._run_all(code, [(plan, k if together else affordable(k, len(plan)), "several")], tags, out)
+        out.pop(code, None)
+        return list(out.values())
+
+    def _try(self, code: str, plan: list[tuple], n: int, tags: dict | None, where: str, out: dict[str, Proposal]) -> bool:
+        """Run a plan; False when it gave nothing (a layer without a string, a number or a chain)."""
+        before = len(out)
+        self._run(code, plan, n, tags, where, out)
+        return len(out) > before

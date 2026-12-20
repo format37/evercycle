@@ -1,9 +1,9 @@
 """Stable-DiffCoder-8B-Base: block diffusion with a fill-in-the-middle prompt (suffix, prefix, middle).
 
 `impl="released"` calls the checkpoint's own `generate` (one candidate at a time).
-`impl="batched"` is the same procedure for all candidates at once: the prompt goes into the
+`impl="batched"` is the same procedure for all candidates at once: the prompts go into the
 key-value cache once, then every block of four tokens is denoised for all rows together, so n
-candidates cost about as much as one. A tuned adapter (train_bd.py) ends its fill with the
+candidates cost about as much as one. Rows may have different prompts (`infill_many`). A tuned adapter (train_bd.py) ends its fill with the
 end-of-sequence token; the untuned model keeps writing layers and the fill is cut afterwards.
 """
 
@@ -57,9 +57,8 @@ class StableDiffCoder(Infiller):
         self.temperature, self.gen_length, self.threshold = temperature, gen_length // BLOCK * BLOCK, threshold
         self.max_context = max_context
 
-    def _prompt(self, prefix: str, suffix: str):
-        ids = fim_ids(self.tok, prefix, suffix, self.max_context - self.gen_length)
-        return self.torch.tensor(ids, device=self.device).unsqueeze(0)
+    def _prompt(self, prefix: str, suffix: str) -> list[int]:
+        return fim_ids(self.tok, prefix, suffix, self.max_context - self.gen_length)
 
     def _decode(self, ids, kind: str, prefix: str) -> str:
         ids = ids.tolist()
@@ -72,22 +71,31 @@ class StableDiffCoder(Infiller):
             text = text[: text.rstrip("\n").rfind("\n") + 1]
         return trim(text, kind, prefix)
 
-    def _batched(self, prompt, n: int, init: list[list[int]] | None = None, gen_length: int | None = None):
-        """Block-by-block denoising of n rows that share one prompt. `init` gives each row a
-        start for its fill (tokens to keep, mask ids to rewrite); the rest is masks."""
+    def _batched(self, prompts: list[list[int]], init: list[list[int]] | None = None, gen_length: int | None = None):
+        """Block-by-block denoising of one row per prompt. Rows that share a prompt cost little
+        more than one. Rows with different prompts are padded on the left to one length: a row
+        does not attend to its padding, and since positions are relative the shift changes
+        nothing else. `init` gives each row a start for its fill (tokens to keep, mask ids to
+        rewrite); the rest is masks."""
         torch, model, tok = self.torch, self.model, self.tok
         from transformers import DynamicCache
 
         mask_id, eos = tok.mask_token_id, tok.eos_token_id
-        p = prompt.shape[1]
+        n = len(prompts)
+        p = max(len(r) for r in prompts)
+        pads = [p - len(r) for r in prompts]
         length = gen_length or self.gen_length
         total = p + length
         fill = torch.full((n, length), mask_id, dtype=torch.long, device=self.device)
         for r, row in enumerate(init or []):
             row = row[:length]
             fill[r, : len(row)] = torch.tensor(row, dtype=torch.long, device=self.device)
-        x = torch.cat([prompt.repeat(n, 1), fill], dim=1)
+        x = torch.cat([torch.tensor([[eos] * pad + r for r, pad in zip(prompts, pads)], dtype=torch.long, device=self.device), fill], dim=1)
         attn = model._make_block_causal_mask(total, BLOCK, self.device, dtype=torch.bfloat16)
+        if any(pads):
+            attn = attn.repeat(n, 1, 1, 1)
+            for r, pad in enumerate(pads):  # padding still attends to itself, so that its states stay finite
+                attn[r, 0, pad:, :pad] = float("-inf")
         cache = DynamicCache()
         first = p // BLOCK * BLOCK
 
@@ -127,21 +135,23 @@ class StableDiffCoder(Infiller):
                 break
         return x[:, p:]
 
-    LENGTHS = {"layer": None, "string": 32, "chain": 64}  # None: the adapter's gen_length
+    LENGTHS = {"layer": None, "string": 32, "chain": 64, "number": 8}  # None: the adapter's gen_length
 
     def _fill_tokens(self, row) -> list[int]:
         ids = row.tolist()
         eos = self.tok.eos_token_id
         return ids[: ids.index(eos)] if eos in ids else ids
 
-    def _repair(self, ids, rows: list[list[int]], fills: list[str], prefix: str, suffix: str, kind: str, length: int | None) -> list[str]:
+    def _repair(self, ids: list[list[int]], rows: list[list[int]], fills: list[str], contexts: list[tuple[str, str]], kind: str,
+                length: int | None) -> list[str]:
         """Syntax-guided re-masking: keep a rejected fill up to the line the engine complained
-        about and write the rest again."""
+        about and write the rest again. Every fill has its own prompt and context."""
         torch, tok = self.torch, self.tok
-        first_line = prefix.count("\n") + 1
         for _ in range(self.repairs):
             todo, starts = [], []
             for i, fill in enumerate(fills):
+                prefix, suffix = contexts[i]
+                first_line = prefix.count("\n") + 1
                 glue = "\n" if kind == "layer" and fill and not fill.endswith("\n") else ""
                 code = prefix + fill + glue + suffix
                 res = self.check(code) if fill.strip() else {"ok": False, "error": "empty"}
@@ -171,23 +181,17 @@ class StableDiffCoder(Infiller):
             if not todo:
                 break
             with torch.no_grad():
-                out = self._batched(ids, len(todo), starts, length)
+                out = self._batched([ids[i] for i in todo], starts, length)
             for i, row in zip(todo, out):
                 rows[i] = self._fill_tokens(row)
-                fills[i] = self._decode(row, kind, prefix)
+                fills[i] = self._decode(row, kind, contexts[i][0])
         return fills
 
     def infill(self, prefix: str, suffix: str, n: int, kind: str = "layer") -> list[str]:
-        torch, tok = self.torch, self.tok
-        ids = self._prompt(prefix, suffix)
         if self.impl == "batched":
-            length = self.LENGTHS.get(kind) if self.tuned else None
-            with torch.no_grad():
-                out = self._batched(ids, n, None, length)
-            fills = [self._decode(row, kind, prefix) for row in out]
-            if self.check and self.tuned:
-                fills = self._repair(ids, [self._fill_tokens(r) for r in out], fills, prefix, suffix, kind, length)
-            return fills
+            return self.fill_many([{"prefix": prefix, "suffix": suffix}] * n, kind)
+        torch, tok = self.torch, self.tok
+        ids = torch.tensor(self._prompt(prefix, suffix), device=self.device).unsqueeze(0)
         fills = []
         for _ in range(n):
             res = self.model.generate(
@@ -198,27 +202,44 @@ class StableDiffCoder(Infiller):
             fills.append(self._decode(res[0][ids.shape[1]:], kind, prefix))
         return fills
 
-    def vary(self, prefix: str, old: str, suffix: str, n: int, strength: float = 0.5, kind: str = "layer") -> list[str]:
-        """Re-mask a share of the block's tokens in place and denoise them block by block. The
-        length stays as it was: the end-of-sequence token after the block is kept."""
+    @property
+    def batches_rows(self) -> bool:
+        return self.impl == "batched"
+
+    def fill_many(self, jobs: list[dict], kind: str = "layer") -> list[str]:
+        """One fill per job, all denoised together, whatever their contexts: the windows of an
+        edit of several windows have a different program in every candidate. A job with `old`
+        keeps that text and writes a share `strength` of its tokens again, in place: the length
+        stays as it was, the end-of-sequence token after it is kept."""
         import random
 
-        if self.impl != "batched" or not self.tuned:
-            return self.infill(prefix, suffix, n, kind)
+        if self.impl != "batched":
+            return super().fill_many(jobs, kind)
+        if not jobs:
+            return []
         tok = self.tok
-        tgt = tok(old, add_special_tokens=False)["input_ids"]
-        if not tgt or len(tgt) + 1 > self.gen_length:
-            return self.infill(prefix, suffix, n, kind)
-        ids = self._prompt(prefix, suffix)
-        starts = []
-        for _ in range(n):
+        ids = [self._prompt(j["prefix"], j["suffix"]) for j in jobs]
+        length = self.LENGTHS.get(kind) if self.tuned else None
+        starts: list[list[int]] = []
+        for j in jobs:
+            tgt = tok(j["old"], add_special_tokens=False)["input_ids"] if j.get("old") and self.tuned else []
+            if not tgt or len(tgt) + 1 > (length or self.gen_length):
+                starts.append([])  # written anew
+                continue
+            strength = j.get("strength") or 0.5
             row = [tok.mask_token_id if random.random() < strength else t for t in tgt]
             if tok.mask_token_id not in row:
                 row[random.randrange(len(row))] = tok.mask_token_id
             starts.append(row + [tok.eos_token_id])
         with self.torch.no_grad():
-            out = self._batched(ids, n, starts)
-        fills = [self._decode(row, kind, prefix) for row in out]
-        if self.check:
-            fills = self._repair(ids, [self._fill_tokens(r) for r in out], fills, prefix, suffix, kind, None)
+            out = self._batched(ids, starts, length)
+        fills = [self._decode(row, kind, j["prefix"]) for row, j in zip(out, jobs)]
+        if self.check and self.tuned:
+            fills = self._repair(ids, [self._fill_tokens(r) for r in out], fills, [(j["prefix"], j["suffix"]) for j in jobs], kind, length)
         return fills
+
+    def vary(self, prefix: str, old: str, suffix: str, n: int, strength: float = 0.5, kind: str = "layer") -> list[str]:
+        """Re-mask a share of the block's tokens in place and denoise them block by block."""
+        if self.impl != "batched" or not self.tuned:
+            return self.infill(prefix, suffix, n, kind)
+        return self.fill_many([{"prefix": prefix, "suffix": suffix, "old": old, "strength": strength}] * n, kind)

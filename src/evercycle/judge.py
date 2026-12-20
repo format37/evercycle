@@ -3,10 +3,13 @@
     python -m evercycle.judge rate CLIP... --style trance
     python -m evercycle.judge compare A B
     python -m evercycle.judge steps data/sessions/audition/switchangel --session cold
+    python -m evercycle.judge runs runs/depth1/c0.5-fnone --pairs both          # kept steps, and opening against end
+    python -m evercycle.judge runs runs/a/s0 runs/b/s0 --pairs versus           # where two runs of one seed ended
     python -m evercycle.judge usage
 
 A CLIP is a 16-bit WAV file or a part of one, `file.wav@16.4-32.4` in seconds. `steps` takes a
 folder written by `evercycle.sessions audition` and compares every state with the one after it.
+`runs` takes logged sessions of either loop and renders the versions again from the log.
 `--dry-run` shows the calls and what they should cost without making them.
 
 Offline only: it judges iterations in place of a listener or beside one and can rank rollouts
@@ -19,10 +22,11 @@ because a judge that favours a position would otherwise look like a judge with a
 The model hears the mono sum of a stereo clip: a signal that exists only as the difference of
 the two channels comes back as silence, so panning and width are outside what it can judge.
 
-Money: every call is appended to runs/judge/usage.jsonl with its tokens and cost. Before a call,
-the most it can cost is held against the day's budget (EC_JUDGE_BUDGET_USD, 5 USD unless set), so
-calls running side by side cannot pass it together. Rate-limit headers are followed, and a billing
-error stops every later call.
+Money: every call is appended to runs/judge/usage.jsonl with its tokens and cost. There is no
+budget unless one is set (EC_JUDGE_BUDGET_USD, or --budget for one run): Alex watches the spend
+with a limit watcher of their own (20 Dec 2026). With one set, the most a call can cost is held
+against it before the call, so calls running side by side cannot pass it together. Rate-limit
+headers are followed, and a billing error stops every later call.
 
 `Judge.ask` is the one door to the API for the whole project (CLAUDE.md): evercycle.evolve sends
 its writing calls through it too, with its own instructions. A long text that many calls share
@@ -33,8 +37,10 @@ from __future__ import annotations
 
 import argparse
 import base64
+import contextlib
 import io
 import json
+import math
 import os
 import random
 import re
@@ -64,7 +70,7 @@ OUTPUT_CAP = {"low": 1500, "medium": 4000, "high": 8000, "xhigh": 16000, "max": 
 TYPICAL_OUTPUT = 350  # tokens of one answer, used until the ledger holds calls of the same kind
 CACHE_MIN_TOKENS = 1024  # a shorter prefix is not cached
 PREFIX_CHARS_PER_TOKEN = 2.6  # measured on the writer's guide of evercycle.evolve: code and sound names, not prose
-DAILY_BUDGET_USD = 5.0
+DAILY_BUDGET_USD: float | None = None  # USD a day that calls may cost; None is no limit (it was 5 until 20 Dec 2026)
 LEDGER = PROJECT_DIR / "runs" / "judge" / "usage.jsonl"
 MIN_CLIP_S, MAX_CLIP_S = 1.0, 20 * 60.0  # the API takes 20 minutes a recording,
 MAX_INLINE = 36 * 2**20  # 50 MiB for a data URL with its base64, which is 36 MiB of WAV,
@@ -294,12 +300,22 @@ def cost(model: str, usage: dict[str, Any]) -> float:
 
 
 class Ledger:
-    """Every call as a line of a JSONL file, and the day's budget they count against."""
+    """Every call as a line of a JSONL file, and the day's budget they count against when one is set."""
 
     def __init__(self, path: str | Path = LEDGER, budget: float | None = None):
         self.path = Path(path)
-        self.budget = float(budget if budget is not None else setting("EC_JUDGE_BUDGET_USD") or DAILY_BUDGET_USD)
+        asked = budget if budget is not None else setting("EC_JUDGE_BUDGET_USD") or DAILY_BUDGET_USD
+        self.budget = float(asked) if asked is not None else math.inf  # no limit: nothing is ever refused
         self._lock, self._held = threading.Lock(), 0.0
+
+    def spent(self) -> float:
+        return sum(r["usd"] for r in self.rows(today()))
+
+    def standing(self) -> str:
+        """Where today's spend stands, for the line a command prints before and after its calls."""
+        if math.isinf(self.budget):
+            return f"{self.spent():.2f} USD spent today, no budget set"
+        return f"{max(self.left(), 0):.2f} of today's {self.budget:.2f} USD are left"
 
     def rows(self, day: str | None = None) -> list[dict[str, Any]]:
         lines = self.path.read_text().splitlines() if self.path.exists() else []
@@ -307,7 +323,7 @@ class Ledger:
 
     def left(self) -> float:
         """Today's budget minus what was spent today and what calls in flight may still cost."""
-        return self.budget - sum(r["usd"] for r in self.rows(today())) - self._held
+        return self.budget - self.spent() - self._held
 
     def reserve(self, usd: float) -> None:
         with self._lock:
@@ -545,7 +561,7 @@ def usage_report(ledger: Ledger) -> str:
     for kind in sorted({r["kind"] for r in rows if r.get("usd")}):
         usd = [r["usd"] for r in rows if r["kind"] == kind and r.get("usd")]
         lines.append(f"  {kind}: {statistics.fmean(usd):.4f} USD a call over {len(usd)}")
-    lines.append(f"budget    {ledger.budget:.2f} USD a day, {max(ledger.left(), 0):.2f} left today")
+    lines.append("budget    none set" if math.isinf(ledger.budget) else f"budget    {ledger.budget:.2f} USD a day, {max(ledger.left(), 0):.2f} left today")
     lim = next((r["limits"] for r in reversed(rows) if r.get("limits")), None)
     if lim:
         lines.append(f"limits    {lim.get('remaining-requests')} of {lim.get('limit-requests')} requests and "
@@ -555,15 +571,22 @@ def usage_report(ledger: Ledger) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="evercycle.judge", description=__doc__.split("\n\n")[0])
-    ap.add_argument("cmd", choices=["rate", "compare", "steps", "usage"])
-    ap.add_argument("paths", nargs="*", help="rate: clips; compare: two clips; steps: a folder written by `sessions audition`")
+    ap.add_argument("cmd", choices=["rate", "compare", "steps", "runs", "usage"])
+    ap.add_argument("paths", nargs="*", help="rate: clips; compare: two clips; steps: a folder written by `sessions audition`; "
+                                             "runs: run directories of either loop, or folders of them")
+    ap.add_argument("--pairs", default="steps", choices=["steps", "span", "both", "versus"],
+                    help="runs: each kept step (the version before against the one after), the opening against the last version, both, "
+                         "or the last versions of two runs against each other (paths taken two at a time)")
+    ap.add_argument("--every", type=int, default=1, help="runs: every Nth kept step")
+    ap.add_argument("--cycles", type=int, default=8, help="runs: length of each clip")
+    ap.add_argument("--port", type=int, default=8774, help="runs: engine port (started if not already running)")
     ap.add_argument("--style", help="the target style, which adds the style_fit criterion")
     ap.add_argument("--effort", default="low", choices=list(OUTPUT_CAP), help="reasoning effort; above low the answers cost more")
     ap.add_argument("--no-swap", action="store_true", help="ask about a pair once, not once in each order")
     ap.add_argument("--session", help="steps: only the files whose name contains this")
     ap.add_argument("--limit", type=int, help="steps: at most this many pairs")
     ap.add_argument("--jobs", type=int, default=4, help="pairs or clips judged at the same time")
-    ap.add_argument("--budget", type=float, help=f"USD a day (EC_JUDGE_BUDGET_USD, else {DAILY_BUDGET_USD:g})")
+    ap.add_argument("--budget", type=float, help="USD a day that calls may cost (EC_JUDGE_BUDGET_USD; no limit when neither is set)")
     ap.add_argument("--dry-run", action="store_true", help="show the calls and their expected cost, and make none")
     ap.add_argument("--out", help="JSONL file for the results (runs/judge/<command>-<time>.jsonl)")
     args = ap.parse_args(argv)
@@ -571,6 +594,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "usage":
         print(usage_report(ledger))
         return 0
+    with contextlib.ExitStack() as stack:  # holds the engine that `runs` renders with
+        return _judge(ap, args, ledger, stack)
+
+
+def _judge(ap: argparse.ArgumentParser, args: argparse.Namespace, ledger: Ledger, stack: contextlib.ExitStack) -> int:
     judge = Judge(effort=args.effort, ledger=ledger)
     orders = 1 if args.no_swap else 2
     work: list[tuple[dict[str, Any], Callable[[], dict[str, Any]], int, str, float]] = []  # what, how, calls, kind, seconds of audio a call
@@ -585,6 +613,63 @@ def main(argv: list[str] | None = None) -> int:
         if len(args.paths) != 2:
             ap.error("compare takes two clips")
         pair(load_clip(args.paths[0]), load_clip(args.paths[1]), {})
+    elif args.cmd == "runs":
+        # Pairs from logged sessions (docs/kickoff.md, step 1): the log holds code, so each version
+        # is rendered again, by an engine whose renders are the same twice.
+        from . import audio as A
+        from . import travel as T
+        from .engine import EngineProcess
+        from .reward import RENDER_SR
+
+        engine = stack.enter_context(EngineProcess(port=args.port, pages=max(2, args.jobs), timeout_s=120))
+        rendered: dict[str, Clip] = {}
+        guard = threading.Lock()
+
+        def clip(code: str, name: str) -> Clip:
+            with guard:
+                done = rendered.get(code)
+            if done is None:
+                au = engine.render(code, cycles=args.cycles, sample_rate=RENDER_SR)
+                if not au.get("ok"):
+                    raise ValueError(f"{name} does not render: {au.get('error')}")
+                x, sr = A.decode_wav(au["wav"])
+                done = Clip(x, sr, name)
+                with guard:
+                    rendered[code] = done
+            return done
+
+        def versions(run: Path) -> tuple[list[Any], str | None, float]:
+            """The versions of a run, its style, and how long a clip of it lasts."""
+            cfg = json.loads((run / "config.json").read_text()) if (run / "config.json").exists() else {}
+            first = json.loads((run / "steps.jsonl").read_text().splitlines()[0])
+            tags = first.get("tags") or {}
+            return T.read_run(run), args.style or cfg.get("style") or tags.get("style"), args.cycles * 60.0 / float(tags.get("cpm") or 31.5)
+
+        def code_pair(a: str, b: str, style: str | None, seconds: float, what: dict[str, Any]) -> None:
+            work.append((what, lambda: judge.compare(clip(a, what["a_name"]), clip(b, what["b_name"]), style, swap=not args.no_swap),
+                         orders, "comparison", 2 * seconds))
+
+        runs = [r for p in args.paths for r in T.find_runs(Path(p))]
+        if args.pairs == "versus":
+            if len(runs) % 2:
+                ap.error("versus takes the runs two at a time")
+            for one, two in zip(runs[::2], runs[1::2]):
+                (sa, style, secs), (sb, _, _) = versions(one), versions(two)
+                code_pair(sa[-1].code, sb[-1].code, style, secs, {"pair": "versus", "a_run": str(one), "b_run": str(two), "a_name": f"{one.parent.name}/{one.name} end",
+                                                                  "b_name": f"{two.parent.name}/{two.name} end"})
+        else:
+            for run in runs:
+                states, style, secs = versions(run)
+                name = f"{run.parent.name}/{run.name}"
+                if args.pairs in ("steps", "both"):
+                    for n in range(1, len(states), max(1, args.every)):
+                        code_pair(states[n - 1].code, states[n].code, style, secs, {
+                            "pair": "step", "run": str(run), "step": n, "note": states[n].note, "change": states[n].change,
+                            "moved": states[n].moved[0] if states[n].moved else None, "a_name": f"{name}#{n - 1}", "b_name": f"{name}#{n}"})
+                if args.pairs in ("span", "both") and len(states) > 1:
+                    code_pair(states[0].code, states[-1].code, style, secs, {"pair": "span", "run": str(run), "steps": len(states) - 1,
+                                                                             "a_name": f"{name} opening", "b_name": f"{name} end"})
+        work = work[: args.limit]
     else:
         if len(args.paths) != 1:
             ap.error("steps takes one audition folder")
@@ -599,8 +684,7 @@ def main(argv: list[str] | None = None) -> int:
 
     calls = sum(w[2] for w in work)
     expected = sum(w[2] * judge.expect(w[3], w[4], args.style) for w in work)
-    print(f"{calls} calls with {sum(w[2] * w[4] for w in work) / 60:.1f} min of audio: about {expected:.2f} USD; "
-          f"{max(ledger.left(), 0):.2f} of today's {ledger.budget:.2f} USD are left")
+    print(f"{calls} calls with {sum(w[2] * w[4] for w in work) / 60:.1f} min of audio: about {expected:.2f} USD; {ledger.standing()}")
     if args.dry_run:
         return 0
     if expected > ledger.left():
@@ -621,7 +705,15 @@ def main(argv: list[str] | None = None) -> int:
             results.append(res)
             f.write(json.dumps(res) + "\n")
             f.flush()
-            if args.cmd != "steps":
+            if args.cmd == "runs":
+                where = res.get("b_name") or ""
+                if "error" in res:
+                    print(f"{where}  failed: {res['error']}", flush=True)
+                else:
+                    heard = "/".join(r["answer"]["audible"] for r in res["runs"])
+                    verdict = {"a": "the first", "b": "the second", "same": "same"}[res["better"]] if res["pair"] == "versus" else {"a": "worse", "b": "better", "same": "same"}[res["better"]]
+                    print(f"{where:<28} {verdict:<10} {res['preference']:+.2f}  audible {heard:<13} {res.get('note') or ''}"[:200], flush=True)
+            elif args.cmd != "steps":
                 print(json.dumps(res, indent=1, ensure_ascii=False))
             elif "error" in res:
                 print(f"state {res['state']:>2}  failed: {res['error']}")
@@ -629,8 +721,7 @@ def main(argv: list[str] | None = None) -> int:
                 verdict = {"a": "worse", "b": "better", "same": "same"}[res["better"]] + ("" if res["consistent"] else " (orders disagree)")
                 print(f"state {res['state']:>2}  {verdict:<24}{res['preference']:+.2f}  {res['note']}\n{'':10}heard: {res['difference']}")
     failed = sum("error" in r for r in results)
-    print(f"{len(results) - failed} of {len(results)} judged for {sum(r.get('usd', 0) for r in results):.2f} USD -> {out}\n"
-          f"{max(ledger.left(), 0):.2f} of today's {ledger.budget:.2f} USD are left")
+    print(f"{len(results) - failed} of {len(results)} judged for {sum(r.get('usd', 0) for r in results):.2f} USD -> {out}\n{ledger.standing()}")
     return 1 if failed else 0
 
 

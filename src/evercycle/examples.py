@@ -1,6 +1,7 @@
 """Training examples for the editor: a program with one region cut out.
 
-Structured masks (docs/design.md, stage A): a whole layer, one pattern string, a method chain.
+Structured masks (docs/design.md, stage A): a whole layer, one pattern string, a method chain,
+and one number (the smallest edit a person makes; not in the default mix of the first fine-tune).
 Random-token masking over the whole program is done at token level in train.py. Everything here
 is plain text, so it is tested without a GPU.
 """
@@ -8,6 +9,7 @@ is plain text, so it is tested without a GPU.
 from __future__ import annotations
 
 import random
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,7 +22,7 @@ class Example:
     prefix: str  # tag header + code before the hole
     target: str  # what belongs in the hole
     suffix: str
-    kind: str  # layer | string | chain
+    kind: str  # layer | string | chain | number
 
     @property
     def text(self) -> str:
@@ -62,20 +64,39 @@ def layer_example(code: str, head: str, rng: random.Random, index: int | None = 
     return Example(head + before + lead, cut, rest, "layer")
 
 
-def _layer_span(code: str, rng: random.Random) -> tuple[int, int] | None:
-    """Character span of one layer's statement (without its comment lines)."""
+def was(layer: str) -> str:
+    """The version of a layer before an edit, as comment lines that go right above the hole: an
+    edit is written with what it replaces in view. They are part of the prompt, never of the
+    program (the editor puts them in and leaves them out again, like the header tags)."""
+    return "".join(f"// was: {line.rstrip()}\n" for line in layer.strip("\n").splitlines() if line.strip() and not line.lstrip().startswith("//"))
+
+
+def edit_example(new: str, index: int, head: str, previous: str | None = None) -> Example:
+    """The hole an edit filled: layer block `index` of the program after the edit is the target,
+    with the layer's comment as the hint and, for a layer that existed, its previous version."""
+    blocks = B.split(new)
+    block = blocks[index]
+    body = block.body
+    lead = block.text[: len(block.text) - len(body)]
+    cut = body.rstrip("\n") + "\n"
+    return Example(head + B.join(blocks[:index]) + lead + (was(previous) if previous else ""), cut, body[len(cut):] + B.join(blocks[index + 1 :]), "layer")
+
+
+def _layer_span(code: str, rng: random.Random, index: int | None = None) -> tuple[int, int] | None:
+    """Character span of one layer's statement (without its comment lines): the layer at block
+    `index`, or one drawn at random."""
     blocks = B.split(code)
     idx = [i for i in B.layers(blocks) if blocks[i].body.strip()]
-    if not idx:
+    if not idx or (index is not None and index not in idx):
         return None
-    i = rng.choice(idx)
+    i = rng.choice(idx) if index is None else index
     start = len(B.join(blocks[:i])) + len(blocks[i].text) - len(blocks[i].body)
     return start, start + len(blocks[i].body.rstrip("\n"))
 
 
-def string_example(code: str, head: str, rng: random.Random) -> Example | None:
+def string_example(code: str, head: str, rng: random.Random, index: int | None = None) -> Example | None:
     """Cut out the contents of one string in a layer: a rhythm, a melody, a sound name."""
-    span = _layer_span(code, rng)
+    span = _layer_span(code, rng, index)
     if not span:
         return None
     lo, hi = span
@@ -98,9 +119,9 @@ def string_example(code: str, head: str, rng: random.Random) -> Example | None:
     return _hole(code, a, b, head, "string")
 
 
-def chain_example(code: str, head: str, rng: random.Random) -> Example | None:
+def chain_example(code: str, head: str, rng: random.Random, index: int | None = None) -> Example | None:
     """Cut out the method chain of a layer from some `.call(` to the end: the sound design."""
-    span = _layer_span(code, rng)
+    span = _layer_span(code, rng, index)
     if not span:
         return None
     lo, hi = span
@@ -118,7 +139,25 @@ def chain_example(code: str, head: str, rng: random.Random) -> Example | None:
     return _hole(code, a, hi, head, "chain")
 
 
-MAKERS = {"layer": layer_example, "string": string_example, "chain": chain_example}
+NUMBER = re.compile(r"(?<![\w.$])\d+\.?\d*|(?<![\w$])\.\d+")
+
+
+def number_example(code: str, head: str, rng: random.Random, index: int | None = None) -> Example | None:
+    """Cut out one number of a layer's code: a cutoff, a gain, a decay. Numbers inside strings
+    are notes and steps of a pattern and belong to the string hole."""
+    span = _layer_span(code, rng, index)
+    if not span:
+        return None
+    lo, hi = span
+    _, kind = D.scan(code)
+    found = [m for m in NUMBER.finditer(code, lo, hi) if kind[m.start()] == "c" and not code[m.end() : m.end() + 1].isalpha()]
+    if not found:
+        return None
+    m = rng.choice(found)
+    return _hole(code, m.start(), m.end(), head, "number")
+
+
+MAKERS = {"layer": layer_example, "string": string_example, "chain": chain_example, "number": number_example}
 
 
 def sample(rec: dict[str, Any], rng: random.Random, mix: dict[str, float] | None = None) -> Example | None:

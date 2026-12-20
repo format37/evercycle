@@ -42,7 +42,7 @@ def test_symbolic_features():
     assert symbolic([], 0.5, 2)["events"] == 0
 
 
-def test_audio_measures_and_descriptor():
+def test_audio_measures_and_loudness_map():
     sr = 44100
     t = np.arange(sr * 2) / sr
     tone = (0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
@@ -52,8 +52,8 @@ def test_audio_measures_and_descriptor():
     assert A.measure(np.ones((sr, 2), dtype=np.float32), sr)["clip_frac"] == 1.0
     assert A.measure(np.zeros((sr, 2), dtype=np.float32), sr)["silence_frac"] == 1.0
     bright = np.stack([np.sin(2 * np.pi * 5000 * t)] * 2, axis=1).astype(np.float32)
-    assert A.cosine_distance(A.describe(x, sr), A.describe(x * 0.1, sr)) < 1e-3  # level-independent
-    assert A.cosine_distance(A.describe(x, sr), A.describe(bright, sr)) > 0.2
+    assert A.distance(A.profile(x, sr), A.profile(x * 0.1, sr)) < 1e-3  # level-independent
+    assert A.distance(A.profile(x, sr), A.profile(bright, sr)) > 0.02
 
 
 def test_gates_and_score_without_engine():
@@ -142,10 +142,19 @@ def test_a_beatless_style_gets_no_drum_layer():
                for p in RuleProposer(seed=seed).propose(ambient, 4, hint="grow", tags={"style": "techno"})), "a dance style still gets drums"
 
 
+def free_port() -> int:
+    """A port nobody listens on: a fixed one collides with whatever else runs on the machine."""
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 @pytest.fixture(scope="module")
 def engine():
     try:
-        with EngineProcess(port=8791, pages=2) as client:
+        with EngineProcess(port=free_port(), pages=2) as client:
             yield client
     except (EngineError, FileNotFoundError) as err:
         pytest.skip(f"engine unavailable: {err}")
@@ -176,6 +185,25 @@ def test_session_runs_and_logs(engine, tmp_path):
     lines = (tmp_path / "steps.jsonl").read_text().splitlines()
     assert len(lines) == 4
     assert engine.check(session.current.code)["ok"]
+
+
+def test_a_listening_model_can_choose_and_never_steps_down(engine, tmp_path):
+    """select="enjoyment": the candidate the observer enjoys most is kept, and only when it is not below what plays."""
+    def brightness(x, sr, prompt):  # stands in for Audiobox: it likes treble
+        return {"CE": 5.0 + A.measure(x, sr)["centroid_hz"] / 1000.0}
+
+    cfg = Config(candidates=4, render_top=3, render_cycles=2, seed=5, select="enjoyment")
+    session = Session(engine, RuleProposer(seed=5), cfg, tmp_path, observers={"aesthetics": brightness})
+    level = [session.current.observed["aesthetics"]["CE"]]
+    for _ in range(6):
+        rec = session.step()
+        level.append(session.current.observed["aesthetics"]["CE"])
+        heard = [c["observed"]["aesthetics"]["CE"] for c in rec["candidates"] if c["score"]["ok"] and c["score"].get("audible") and c.get("observed")]
+        if rec["accepted"]:
+            assert level[-1] == max(heard) and level[-1] >= level[-2]
+        else:
+            assert level[-1] == level[-2] and all(h < level[-2] for h in heard), "nothing as good was on offer"
+    assert level == sorted(level) and level[-1] > level[0], "it only ever went up, and it did go up"
 
 
 def test_in_key_reads_named_keys():

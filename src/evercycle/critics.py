@@ -103,9 +103,15 @@ class Clap:
         self.styles = {k.lower(): tuple(v) for k, v in (styles or {}).items()}
         self._text: dict[str, np.ndarray] = {}
 
+    WINDOW_S = 10  # what the encoder takes in
+
     def embed(self, x: np.ndarray, sr: int) -> np.ndarray:
         torch = self.torch
-        mono = _resample(loudness_normalise(x, sr).mean(axis=1), sr, self.SR).numpy()
+        # The processor cuts a longer clip to a window of ten seconds at a random place
+        # (truncation "rand_trunc"), so the same audio gave another embedding every time: four
+        # cycles are longer than that under 96 bpm, eight cycles under 192. The first ten
+        # seconds are taken here instead.
+        mono = _resample(loudness_normalise(x, sr).mean(axis=1), sr, self.SR).numpy()[: self.SR * self.WINDOW_S]
         inputs = self.proc(audio=[mono], sampling_rate=self.SR, return_tensors="pt").to(self.device)
         with torch.no_grad():
             e = self.model.get_audio_features(**inputs)

@@ -15,14 +15,17 @@ verdict on each), which is the data the diffusion editor has not had (docs/kicko
 
 One step:
 1. The writer gets the program with numbered layers, measurements of its render, what the
-   listener said about it and about the edits of the step before, and the direction. It returns
-   `candidates` edits, each a note and the layers it replaces, adds or removes.
+   listener said about it and about the edits of the step before, how far each kept edit moved
+   the sound, and the direction. It returns `candidates` edits, each a note and the layers it
+   replaces, adds or removes.
 2. Every edit goes through the engine: guard, events, an offline render, the gates of the reward.
-   Edits that fail, or that change nothing audible, are not heard; the writer is told why.
+   Edits that fail are not heard, and neither is one that moves the sound by less than the
+   reward's floor (`audio.distance` to the playing version): the writer is told why.
 3. The listener hears the playing version and the surviving candidates in shuffled order, at one
    loudness, without their code or notes. It scores each on several measures and says how each
    compares with the playing version.
-4. The measures are weighted into one number (`--weights`) and the best candidate is kept.
+4. The measures are weighted into one number (`--weights`) and the best candidate is kept: the
+   best of those the listener called better than the playing version, when there are any.
 
 The direction is the style, an energy target, how large an edit may be, and a free instruction.
 It can change at every step: from a script (`--script`, a brief's "script") or live from the
@@ -32,7 +35,7 @@ Astra judges its own writing here, so nothing this loop says about its own quali
 evaluation (docs/kickoff.md, decision 6): that is for a person's ears and for held-out judges.
 The listener does not see code, and validity is decided by the engine, not by a model.
 
-Every API call goes through `judge.Judge.ask`, so the ledger and the day's budget hold.
+Every API call goes through `judge.Judge.ask`, so the ledger holds, and a budget when one is set.
 """
 
 from __future__ import annotations
@@ -306,7 +309,7 @@ class Direction:
     mood: str | None = None
     instruction: str | None = None  # free text from the listener, above everything else
     energy: float | None = None  # target, 0 sparse and quiet .. 1 dense, loud and bright
-    change: float = 0.35  # how large one edit may be, 0 one number .. 1 several layers
+    change: float = 0.5  # how large one edit is, 0 one number .. 0.5 one layer .. 1 half of the layers
 
     def updated(self, controls: dict[str, Any] | None) -> "Direction":
         """With controls from a script or from the player page laid over it. Unknown names and
@@ -339,8 +342,8 @@ class Direction:
         if c <= 0.5:
             return "one layer: each edit rewrites the pattern or the sound of one layer, or adds or removes one layer"
         if c <= 0.8:
-            return "up to two layers in one edit"
-        return "large: an edit may rework up to half of the layers"
+            return "two layers in one edit: for example one rewritten and another added, removed or made to answer it"
+        return "large: each edit reworks about half of the layers, and adds or removes one"
 
     def for_listener(self, energy_now: float | None = None) -> str:
         lines = [f"Style of the set: {self.style_line()}."]
@@ -386,16 +389,13 @@ def hear(engine: EngineClient, code: str, cycles: int = 8, limits: R.Limits | No
     x, sr = A.decode_wav(au["wav"])
     r.audio = A.measure(x, sr)
     r.failed_events, r.render_failures = int(au.get("failedEvents", 0)), list(au.get("failures", []))
-    r.emb = A.describe(x, sr)
+    r.emb = A.profile(x, sr, A.SLOTS_PER_CYCLE * cycles)
     return Heard(code, r, R.gates(r, limits or R.Limits()), J.Clip(x, sr, name))
 
 
-def same_sound(a: J.Clip, b: J.Clip, floor_db: float = -45.0) -> bool:
-    """True when two renders differ by less than anyone would hear."""
-    if a.sr != b.sr or a.x.shape != b.x.shape:
-        return False
-    ref = float(np.sqrt(np.mean(a.x.astype(np.float64) ** 2))) + A.EPS
-    return A.db(float(np.sqrt(np.mean((a.x.astype(np.float64) - b.x) ** 2))) / ref) < floor_db
+def moved(a: Heard, b: Heard) -> float | None:
+    """How far apart two versions sound (`audio.distance` of their loudness maps)."""
+    return A.distance(a.r.emb, b.r.emb) if a.r.emb is not None and b.r.emb is not None else None
 
 
 def measured(h: Heard, key: str | None) -> str:
@@ -504,6 +504,11 @@ class Evolution:
 
     # -- calls
 
+    @property
+    def floor(self) -> float:
+        """The audio distance under which a candidate is no step (the reward's floor)."""
+        return R.step_bands(None)["floor"]
+
     def _ask(self, who: J.Judge, kind: str, content: list[dict[str, Any]], schema: dict[str, Any], **kw: Any) -> dict[str, Any]:
         res = who.ask(kind, content, schema, **kw)
         u = res["usage"]
@@ -586,12 +591,22 @@ class Evolution:
         if self.last:
             for c in self.last["tried"]:
                 lines.append(f"- tried in the last step, {c['fate']}: {c['note']}" + (f" ({c['why']})" if c.get("why") else ""))
+        steps = [s["moved"] for s in self.states[1:] if s.get("moved") is not None]
+        if steps:  # the writer cannot hear how little an edit did: the measurement says it
+            far = moved(self.states[0]["heard"], h)
+            lines.append("How far each kept edit moved the sound (the share of the loudness map over time and frequency that changed): "
+                         + ", ".join(f"{x:.3f}" for x in steps) + (f"; the set is now {far:.3f} from its opening" if far is not None else "")
+                         + ". For scale: a live coder's edit moves it by 0.06 at the median, a new layer by 0.17, and two different pieces of one style are 0.3 apart.")
         lines += ["", f"Direction. Style: {d.style_line()}. Key: {self.key or 'as it is'}; keep key and tempo unless the instruction says otherwise."]
         if d.energy is not None:
             lines.append(f"Energy asked for: {d.energy:.2f} (now {h.r.energy:.2f}; 0 is sparse, quiet and dark, 1 dense, loud and bright).")
         if d.instruction:
             lines.append(f'Instruction from the person steering the set, above everything else: "{d.instruction}"')
-        lines.append(f"Size of an edit: {d.edit_size()}.")
+        lo = R.step_bands(d.change)["distance"][0]
+        lines.append(f"Size of an edit: {d.edit_size()}. Every edit must be heard at once by someone who knows the loop: on the scale above it "
+                     f"should move the sound by {lo:.3f} or more, and an edit under {self.floor:g} is thrown away unheard. Refining what is "
+                     "there (a touch more resonance, a slightly longer tail, a velocity pattern) is too little; change what the part plays, how it "
+                     "sounds or whether it plays at all. An edit may remove a layer (an empty text) or replace one outright.")
         if failures:
             lines += ["", "These edits were just rejected and must not come back as they were:"] + [f"- {f}" for f in failures]
         lines += ["", f"Write {k} edits of this program. Each is a candidate for the next version: the listener hears all of them next to the "
@@ -621,8 +636,9 @@ class Evolution:
         live = [c for c in out if c["code"]]
         for c, h in zip(live, self.pool.map(lambda c: hear(self.engine, c["code"], self.cfg.cycles, self.limits, f"step-{step:02d}-cand-{c['i']}"), live)):
             c["h"], c["failed"] = h, list(h.failed)
-            if h.ok and same_sound(parent.clip, h.clip):
-                c["failed"] = ["no audible change"]
+            c["moved"] = moved(parent, h) if h.ok else None
+            if h.ok and c["moved"] < self.floor:  # nobody would hear it, so the listener is not asked (docs/kickoff.md, finding 7)
+                c["failed"] = [f"no audible change: it moved the sound by {c['moved']:.3f}, and under {self.floor:g} nobody hears a step"]
         return out
 
     def step(self, step: int) -> dict[str, Any]:
@@ -660,8 +676,11 @@ class Evolution:
             for c in valid:
                 c["astra"] = answer["candidates"][c["label"]]
                 c["astra_score"] = round(weighted(c["astra"], cfg.weights), 3)
-            # The weighted measures choose; the listener's own ranking settles a tie.
-            winner = max(valid, key=lambda c: (c["astra_score"], -rank.get(c["label"], len(valid)), c["label"] == answer["best"]))
+            # The weighted measures choose, among the candidates the listener called better when
+            # there are any: one it called the same is a step nobody asked for (docs/kickoff.md,
+            # step 0). The listener's own ranking settles a tie.
+            better = [c for c in valid if c["astra"]["vs_now"] == "better"] or valid
+            winner = max(better, key=lambda c: (c["astra_score"], -rank.get(c["label"], len(valid)), c["label"] == answer["best"]))
             if cfg.elitist and winner["astra"]["vs_now"] == "worse":
                 winner = None
             # What it says of "now" is the fuller description: the parts, and the faults it hears.
@@ -677,6 +696,8 @@ class Evolution:
             verdict = {"better": "better than before", "same": "the same as before", "worse": "worse than before"}.get(c.get("astra", {}).get("vs_now"), "")
             c["fate"] = "kept" if c is winner else "rejected by the engine" if c["failed"] else f"heard and not kept ({verdict})" if "astra" in c else "not heard"
             c["why"] = "; ".join(c["failed"])[:160] if c["failed"] else c.get("astra", {}).get("heard", "")
+            if not c["failed"] and c.get("moved") is not None:
+                c["why"] = f"moved the sound by {c['moved']:.3f}. " + c["why"]
             if h is not None and h.clip is not None and cfg.keep_candidates:
                 (self.out / f"step-{step:02d}-cand-{c['i']}.wav").write_bytes(J.wav_bytes(h.clip.x, h.clip.sr))
         self.last = {"tried": [{"note": c["note"], "fate": c["fate"], "why": c["why"]} for c in cands if c is not winner]}
@@ -684,15 +705,18 @@ class Evolution:
         rec["candidates"] = []
         for c in cands:
             h = c.get("h")
-            scored = R.score(h.r, parent.r, None, d.energy, self.limits, key=self.key) if h is not None else R.Score(R.GATE_PENALTY, False, failed=c["failed"])
+            scored = R.score(h.r, parent.r, None, d.energy, self.limits, key=self.key, change=d.change) if h is not None else R.Score(R.GATE_PENALTY, False, failed=c["failed"])
             rec["candidates"].append({
                 "i": c["i"], "op": "edit", "note": c["note"], "changes": c["changes"], "code": c["code"], "failed": c["failed"],
                 "hole": hole(parent.code, c["code"]) if c["code"] else None,
                 "score": {**scored.as_dict(), "ok": scored.ok and not c["failed"], "failed": c["failed"] or scored.failed},  # the reward, for comparison
                 "audio": h.r.audio if h is not None else None, "energy": round(h.r.energy, 3) if h is not None and h.r.ok else None,
                 "edit_ratio": round(R.edit_ratio(parent.code, c["code"]), 3) if c["code"] else None,
+                "moved": None if c.get("moved") is None else round(c["moved"], 5),
                 "label": c.get("label"), "astra": c.get("astra"), "astra_score": c.get("astra_score"), "chosen": c is winner,
             })
+        far = moved(self.states[0]["heard"], winner["h"]) if winner else None
+        rec["moved"] = {"step": None if not winner or winner.get("moved") is None else round(winner["moved"], 5), "from_opening": None if far is None else round(far, 5)}
         rec.update(judge=answer, weights=cfg.weights, accepted=winner is not None, code=winner["code"] if winner else parent.code,
                    note=winner["note"] if winner else None, usd=round(self.usd - spent, 6), seconds=round(time.monotonic() - t0, 1))
         if winner:
@@ -700,6 +724,7 @@ class Evolution:
                     **{k: v for k, v in winner["astra"].items() if isinstance(v, int)}}
             self._keep(winner["h"], winner["note"], said)
             self.states[-1]["scores"] = {k: v for k, v in winner["astra"].items() if isinstance(v, int)}
+            self.states[-1]["moved"] = winner.get("moved")
             self.kept.append(winner["note"])
             if self.live:
                 self.engine.push(winner["code"], quantize=4, note=winner["note"])
@@ -759,7 +784,8 @@ class Evolution:
                 h: Heard = s["heard"]
                 summary["states"].append({"n": s["n"], "note": s["note"], "starts_at_s": round(at, 1), "bpm": round(h.r.sym.get("bpm", 0), 1),
                                           "layers": h.r.n_layers, "energy": round(h.r.energy, 2), "scores": s.get("scores"), "as_now": s.get("as_now"),
-                                          "said": s.get("said")})
+                                          "said": s.get("said"), "moved": None if s.get("moved") is None else round(s["moved"], 4),
+                                          "from_opening": round(moved(self.states[0]["heard"], h) or 0.0, 4)})
                 at += h.clip.seconds + GAP_S
             summary["bpm"] = summary["states"][-1]["bpm"]
         (self.out / "summary.json").write_text(json.dumps(summary, indent=1, default=float))
@@ -848,6 +874,11 @@ def report(root: Path) -> Path:
     if pairs:
         facts.append(f"Astra's overall score, opening to last version: {statistics.fmean(a for a, _ in pairs):.1f} to {statistics.fmean(b for _, b in pairs):.1f} "
                      f"over {len(pairs)} example{'s' if len(pairs) != 1 else ''}; the opening is scored as the playing version and the last one as a candidate.")
+    steps_moved = [st["moved"] for _, s, _ in rows for st in s["states"][1:] if st.get("moved") is not None]
+    ends = [s["states"][-1]["from_opening"] for _, s, _ in rows if len(s["states"]) > 1 and s["states"][-1].get("from_opening") is not None]
+    if steps_moved and ends:
+        facts.append(f"Distance travelled: a kept edit moved the sound by {statistics.median(steps_moved):.3f} (median of {len(steps_moved)}), and a last version is "
+                     f"{statistics.median(ends):.3f} from its opening (median). A live coder's edit moves it by 0.06; two pieces of one style are 0.3 apart.")
     twice = [(st["scores"]["overall"], st["as_now"]["overall"]) for _, s, _ in rows for st in s["states"][1:] if st.get("scores") and st.get("as_now")]
     if twice:
         facts.append(f"Versions scored twice, as a candidate and a step later as the playing version: {sum(a == b for a, b in twice)} of {len(twice)} got the same "
@@ -900,7 +931,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bpm", type=float, help="run: the tempo (the writer chooses when left out)")
     ap.add_argument("--instruction", help="run: an instruction that holds from the first step")
     ap.add_argument("--energy", type=float, help="run: energy target, 0 to 1")
-    ap.add_argument("--change", type=float, default=0.35, help="how large one edit may be, 0 (one number) to 1 (several layers)")
+    ap.add_argument("--change", type=float, default=0.5, help="how large one edit is: 0 one number, 0.5 one layer, 1 half of the layers")
     ap.add_argument("--script", help="run: JSON file {step: {control: value}} that changes the direction from a step on")
     ap.add_argument("--live", action="store_true", help="run: read the controls of the player page before every step and play each kept version")
     ap.add_argument("--seed-file", help="run: start from this program instead of asking for one")
@@ -918,7 +949,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, help="seed of the order in which candidates are played")
     ap.add_argument("--name", help="folder under runs/evolve/ (the time when left out)")
     ap.add_argument("--no-candidate-audio", action="store_true", help="write the clips of the kept versions only")
-    ap.add_argument("--budget", type=float, help=f"USD a day (EC_JUDGE_BUDGET_USD, else {J.DAILY_BUDGET_USD:g})")
+    ap.add_argument("--budget", type=float, help="USD a day that calls may cost (EC_JUDGE_BUDGET_USD; no limit when neither is set)")
     ap.add_argument("--dry-run", action="store_true", help="show the calls and their expected cost, and make none")
     ap.add_argument("--port", type=int, default=8770, help="engine port (started if not already running)")
     args = ap.parse_args(argv)
@@ -951,7 +982,7 @@ def main(argv: list[str] | None = None) -> int:
         est = expected(writer, listener, prefix, cfg, len(briefs))
         print(f"{len(briefs)} examples of {cfg.iterations} steps with {cfg.candidates} candidates: about {est['calls']:.0f} calls and "
               f"{est['audio_min']:.0f} min of audio, {est['total']:.2f} USD ({est['example']:.2f} an example: opening {est['opening']:.3f}, "
-              f"a step {1.2 * est['edits'] + est['pick']:.3f}); {max(ledger.left(), 0):.2f} of today's {ledger.budget:.2f} USD are left")
+              f"a step {1.2 * est['edits'] + est['pick']:.3f}); {ledger.standing()}")
         if args.dry_run:
             return 0
         if est["total"] > ledger.left():
@@ -977,8 +1008,7 @@ def main(argv: list[str] | None = None) -> int:
         with ThreadPoolExecutor(max(1, min(args.jobs, len(briefs)))) as pool:
             done = list(pool.map(one, enumerate(briefs)))
     index = report(root)
-    print(f"{sum(bool(s['states']) for s in done)} of {len(done)} examples for {sum(s['usd'] for s in done):.2f} USD -> {index}\n"
-          f"{max(ledger.left(), 0):.2f} of today's {ledger.budget:.2f} USD are left")
+    print(f"{sum(bool(s['states']) for s in done)} of {len(done)} examples for {sum(s['usd'] for s in done):.2f} USD -> {index}\n{ledger.standing()}")
     return 0 if all(s["states"] and not s["stopped"] for s in done) else 1
 
 

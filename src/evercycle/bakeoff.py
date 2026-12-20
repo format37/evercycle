@@ -99,7 +99,10 @@ def score_one(engine, it: dict[str, Any], gen: dict[str, Any], cycles: int = 4) 
     prev = R.measure(engine, it["ablated"], cycles=cycles)
     full = R.measure(engine, it["code"], cycles=cycles)
     target = full.energy if full.ok else None
-    base_sig = D.event_signature(engine.events(it["ablated"], cycles=cycles).get("haps", []))
+    # The engine's digest stands for every value of every event; the events it lists carry a
+    # few controls only, so a fill that differs in a filter envelope alone looked inactive.
+    sig = lambda ev: ev.get("digest") or D.event_signature(ev.get("haps", []))
+    base_sig = sig(engine.events(it["ablated"], cycles=cycles))
     seen: set[str] = set()
     cands = []
     for fill, code in zip(gen["fills"], gen["codes"]):
@@ -111,7 +114,7 @@ def score_one(engine, it: dict[str, Any], gen: dict[str, Any], cycles: int = 4) 
         c["evaluates"] = bool(ev.get("ok"))
         c["unknown"] = ev.get("unknownSounds", []) + ev.get("invalidEvents", []) if ev.get("ok") else []
         # A fill that leaves the event stream unchanged added nothing audible.
-        c["active"] = bool(ev.get("ok")) and D.event_signature(ev["haps"]) != base_sig
+        c["active"] = bool(ev.get("ok")) and sig(ev) != base_sig
         if not ev.get("ok"):
             c.update(valid=False, ok=False, total=R.GATE_PENALTY, failed=[f"{ev.get('stage')}: {str(ev.get('error'))[:120]}"])
         else:

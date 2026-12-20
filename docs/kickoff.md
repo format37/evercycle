@@ -2,35 +2,34 @@
 
 Paste into the next session: **"Read docs/kickoff.md, docs/eval.md and docs/design.md, then carry out the plan."**
 
-The GPU session of 19-20 December 2026 did what the previous kickoff
-([kickoff-2026-12-19.md](kickoff-2026-12-19.md)) asked: the rule-based editor is replaced by a
-fine-tuned diffusion language model that makes every edit, the loop ran unattended for 30 minutes
-in real time, and there is a first evaluation against the baselines.
-Results: [bakeoff.md](bakeoff.md), [eval.md](eval.md).
-
-The afternoon of 20 December added, without the GPU: public sample packs, the live-control
-channel and its panel in the player, three more styles (ambient, lo-fi, synthwave), and the Astra
-loop, in which GPT-6.3 Astra writes a program, edits it four ways, hears the results and keeps the
-best. Alex listened to its thirteen examples the same evening: they sound good, and they hardly
-change from their start to their end.
+The evening session of 20 December 2026 carried out step 0 of the previous kickoff
+([kickoff-2026-12-20.md](kickoff-2026-12-20.md)): how deep a step goes and where it lands are
+controls of the diffusion loop, live in the player, and the reward follows them. On the way it
+found that the instrument it was measuring with was wrong, fixed it, and with the fixed one found
+what the depth of a step had been hiding. Results: [eval.md](eval.md), "Depth of a step".
 
 ## Start here
 
-Alex's verdict on the examples sets the order of work (answer 12):
-
-1. **Depth of a step** (plan, step 0). A step must be audible, and how deep it goes must be a
-   live control. In the diffusion loop first, since that is the model the project is about; the
-   Astra loop has the control already and uses it too timidly.
-2. **Where a step lands** (step 0, second half): stay on the place edited last, move to another,
-   or edit several at once, chosen with the edits before in view. Alex is not sure it is worth
-   it, so it starts as an experiment in the controller, with no training.
-3. **The Astra loop as a teacher** (step 4b), since its examples are valid: its logs and the
-   artists' sessions become edit pairs with a memory of the session, for the next fine-tune
-   (steps 3 and 7).
-4. The rest of the plan in its order: labels and judges (1), the remaining live controls (2),
+1. **Listen, Alex** (step 1). Two judges that have nothing to do with each other say the same
+   thing: twelve steps of the diffusion editor leave a seed worse than they found it, at every
+   depth (finding 11). Nobody with ears has checked. Six sessions of the sweep are rendered as
+   reels for that (`runs/depth1/c{none,0.1,0.35,0.5,0.65,0.9}-fnone/s0/reel.wav`: the techno seed
+   at each `change`, seven versions of eight cycles from the opening to the last, 108 s each;
+   `evercycle reel RUN` makes one of any session), and the six new Astra-loop examples are in
+   `runs/evolve/depth/index.html` and `runs/evolve/depth-wide/index.html`.
+   Ten minutes of listening decide whether the next two points are the right ones.
+2. **Better proposals** (steps 4b and 7). Choosing better among what the editor offers was tried
+   with Audiobox as the selector and did not rescue a session (finding 15): a candidate worth
+   keeping is seldom on offer. So the editor has to learn from edits a listener preferred:
+   Astra-loop examples of 8 to 12 steps through `ingest`, a fine-tune with `--holes`, then the
+   session's memory in the prompt.
+3. **Astra hears every candidate of a step** (step 6, first bullet), as a measurement before it
+   is a selector: how often does the diffusion editor offer anything better than what plays?
+   About 4 USD. Its choices are training data of the kind point 2 needs.
+4. Then the rest in its order: the A/B page and labels (1), the floor against those labels (0),
    the reward (6), longer evaluation (8).
 
-## Where things stand (20 Dec 2026, all verified by running)
+## Where things stand (20 Dec 2026, late evening; all verified by running)
 
 - **Editor: Stable-DiffCoder-8B-Base + LoRA** (`models/diffcoder-sft`, 75 minutes of training).
   On the 300-item bench 97.1% of its fills are valid and 96.5% pass every gate, with 1.2% unknown
@@ -40,13 +39,16 @@ Alex's verdict on the examples sets the order of work (answer 12):
   ran 30 minutes unattended: 116 steps, 51 accepted edits, no missed deadline (step time 5.2 s
   median, 10.6 s worst, against a 15.5 s period), notes at least 98% in the session key.
   Audio of ten of its states: `runs/realtime-sft-techno/reel.wav`.
+  With `--change 0.65` (a two-layer step, six candidates) a step takes 6.6 s at the median and
+  11.0 s at worst on an idle machine, against the same 15.5 s (`runs/realtime-change065`, 8 minutes).
 - **Small model**: open-dcoder-0.5B, fully fine-tuned for one epoch (`models/dcoder-sft`): 87.4%
   valid on the bench at 0.83 s per candidate in under 3 GB. It was trained before the corpus was
   cleaned of programs with unplayable events.
 - **Engine**: its own offline render (the export function of @strudel/webaudio drops events with
   reverb or delay, see research.md), event checks for values the synth refuses, optional prelude
-  and local sample packs, public sample packs, live controls, 37 tests.
-- **Python**: 68 tests. Corpus checked and normalised (`data/corpus/programs.jsonl`: 14,200
+  and local sample packs, public sample packs, live controls, 40 tests. Since the evening its
+  renders are the same twice (finding 9).
+- **Python**: 91 tests. Corpus checked and normalised (`data/corpus/programs.jsonl`: 14,200
   usable programs with three or more layers), bench of 300 held-out items, reward calibrated from
   500 rendered corpus programs (`src/evercycle/calibration.json`), CLAP in the reward, Audiobox
   Aesthetics and a second CLAP held out as judges, sixteen style seeds in `examples/seeds/`.
@@ -93,6 +95,25 @@ Alex's verdict on the examples sets the order of work (answer 12):
   loop. Ambient has no beat: the controller offers it no drum role.
 - Weights live in `$HF_HOME` (`/mnt/hdd/alex/cache/huggingface`); adapters and the small model's
   weights in `models/` on the NVMe.
+- **The bench was scored again** with the changed reward and engine: validity within two points
+  of before for every model, the SFT editor at 97.1% valid and 96.6% through every gate.
+- **Depth and place of a step** (20 Dec, evening; step 0): `change` and `focus` steer the
+  diffusion loop (`jam --change --focus --live`, sliders in the player), the reward follows
+  `change`, a step under the floor is not kept, and every step logs how far it moved the sound.
+  `python -m evercycle.travel` measures any logged session. Results: eval.md, "Depth of a step".
+- **The Astra loop** plays no inaudible candidate to its listener, keeps "the same" only when
+  nothing is better, tells the writer how far each edit moved the sound, and takes `change` 0.5
+  as its default. Six more examples: `runs/evolve/depth/` and `runs/evolve/depth-wide/`.
+- **`python -m evercycle.ingest`** turns sessions into edit examples with the recent edits and the
+  previous version of the layer in view: 142 from the three artist sessions and the first
+  thirteen Astra examples. Nothing has been trained on them.
+- **`python -m evercycle.judge runs`** has Astra compare pairs rendered from any session log.
+- **`--select enjoyment`** (`jam`, `evalrun sweep`; needs `--critics`): Audiobox chooses among
+  the heard candidates and a step is kept only when enjoyment does not fall. An experiment, not
+  the default (finding 15).
+- **Money**: no budget limit on the paid API since the evening (answer 13). 17.35 USD were spent
+  on 20 Dec in all, 12.09 of them in the evening: 3.97 on six Astra-loop examples, 6.52 on
+  judging the sweep, 1.60 on judging the selection experiment.
 
 ## What the session found that changes the plan
 
@@ -117,26 +138,61 @@ Alex's verdict on the examples sets the order of work (answer 12):
 6. **Any-order unmasking of a whole new block fails on a fixed canvas** (it commits tokens near the
    end before the length is known). Syntax-guided re-masking recovers most of it and is worth
    four points of validity on the block-diffusion model too. Details in design.md.
-7. **A step is too small to hear** (Alex's ear on the Astra loop's examples, then measured on
-   their clips, 20 Dec). With the audio descriptor the reward uses for transitions, one kept step
-   moves the sound by 0.004 (median of 37 steps) and a whole example by 0.024 from its opening to
-   its last version, while the openings of two different examples are 0.127 apart: after three
-   steps an example has gone a fifth of the way to being another piece, and four of the thirteen
-   went less than 0.01. The code did change, 39% of its lines from opening to end, but 35 of the
-   51 layers an example opened with were never touched, and what was touched was refined rather
-   than changed: Astra itself called 58 of the 148 candidates "the same" as what was playing.
-   Nothing asks for more. The reward gives full marks to a transition from 0.0006 up
-   (`edit_distance` in `calibration.json`), "fills that change nothing audible" are a known
-   failure of the diffusion editor on the bench (step 7), and the Astra loop's default size of an
-   edit is one layer. Finding 3 said our loop goes wide; this one says that where it goes deep,
-   it goes too shallow to notice.
+7. **A step of either loop is smaller than a person's, and one in seven of the diffusion loop's
+   could not be heard** (corrected the same evening; the first numbers, 0.004 a step against
+   0.127 between pieces, came from an instrument that was wrong, finding 9). On the loudness map
+   a person's step moves the sound by 0.059, a kept step of the Astra loop by 0.044 and one of the
+   diffusion loop by 0.036, of which 14% were under the floor of 0.005; two pieces of one style
+   are 0.31 apart. What Alex heard in the Astra loop's examples is mostly that they are three
+   steps long (0.12 from the opening, where a person's session is 0.33 away after eight steps)
+   and that 35 of their 51 opening layers were never touched. The first reward gave full marks
+   to a step nobody hears.
 8. **A person stays where they are working; our loops wander.** In the three Switch Angel
-   sessions the next edit lands on the layer of the edit before in about three cases of four (28
-   of 36), three edits change several layers at once, eight add a layer and two remove one. In
+   sessions the next edit lands on the layer of the edit before in about three cases of four (27
+   of 35 by `travel`), three edits change several layers at once, eight add a layer and two remove one. In
    the Astra loop the next kept edit stayed on the same layer in 8 of 24 cases, none of its 148
-   candidates touched more than one layer, and none removed one. The diffusion loop draws the
-   block to edit at random at every step (`InfillProposer._vary`) and its model is not told what
-   was edited before (finding 5).
+   candidates touched more than one layer, and none removed one. The diffusion loop drew the
+   block to edit at random at every step and stayed one time in ten (42 of 406); its model is
+   not told what was edited before (finding 5).
+9. **The instrument was wrong, twice** (eval.md, "The instrument was wrong, twice"; research.md,
+   section 6). The audio descriptor averaged over time on a linear scale of energy: a kick
+   rewritten from `bd*4` to `bd(3,8)` moved it by 0.0009 and a chord moved up a fourth by 0.0002.
+   And two renders of one program were not the same audio: random phases, noise and reverb
+   tails, and sidechain ducks that an offline render placed late and elsewhere each time, up to
+   0.098 on the new scale, the size of the steps to be measured. Both are fixed: distances are
+   taken between loudness maps over time and frequency, and the engine renders a program to the
+   same samples every time. Every number from before 18:00 on 20 Dec that is a distance between
+   two renders, or a render of a ducked program, was affected.
+10. **`change` sets the depth of a step and validity does not pay for it** (eval.md, the sweep).
+    With the SFT editor a kept step moves the sound by 0.02 to 0.03 at `change` 0.1, 0.07 to 0.08
+    at 0.35 and 0.5, and 0.15 to 0.22 at 0.65 and 0.9; 93 to 100% of candidates pass every gate at
+    every setting; eight kept steps take a set 0.34 to 0.39 from its opening. In the Astra loop a
+    kept step is 0.050 at 0.5 and 0.11 at 0.8, where every candidate rewrites two layers.
+11. **Deeper steps do not make better music: the editor's kept steps are not improvements.**
+    Astra prefers the hand-written opening to the version twelve steps later in 30 of 36 sessions
+    of the sweep, at every `change`; the held-out Audiobox enjoyment is lower at the end in 24 of
+    36 (5.94 to 5.70). Of 103 kept steps Astra calls 28 better, 32 the same and 43 worse. The
+    reward does not measure whether an edit is better (finding 1) and the editor's taste is the
+    corpus's (finding 2); a deeper step is a larger move in a direction nobody is choosing.
+    Depth was not the limit. It was hiding this one.
+12. **`focus` is not shown to help.** It makes the loop stay (51 of 117 kept edits against 20 of
+    116), and neither the distance travelled nor Astra's verdict on where a session ends (9
+    against 6 of 18) nor on its steps tells the two apart; at `change` 0.5 it trades steps judged
+    worse for steps the judge cannot hear.
+13. **Astra does not hear what the floor passes.** It heard nothing in either order in 20 of the
+    103 kept steps, all above 0.005; a third of its answers are "none" for steps between 0.02
+    and 0.1, and one in 80 from 0.1 up. The floor was set on the clear cases of 14 steps and a
+    table of known edits; whether a person hears a step of 0.03 at the transition is not known.
+14. **The Astra loop's writer is not made bold by being told a number.** In one of four examples
+    at `change` 0.5 it refined from the third step on (0.007 to 0.009 a step, against the 0.05
+    each request named), and in 276 candidates of three batches not one edit removed a layer.
+15. **A better selector does not rescue a session; the proposals are the limit.** Audiobox agrees
+    with Astra on 52 of the 71 kept steps where Astra takes a side, and the reward with neither
+    (rank correlation with Astra's preference +0.44 and +0.02). With Audiobox choosing, and a
+    step kept only when its enjoyment does not fall, a step was kept one time in four to one in
+    three, and Astra still preferred the opening in five of six sessions and called 10 of the 20
+    kept steps worse. Among three candidates of which often none is an improvement, a judge that
+    is right three times in four selects its own errors.
 
 ## Decisions (updated)
 
@@ -167,82 +223,78 @@ Alex's verdict on the examples sets the order of work (answer 12):
     on the same pairs and decide where the two differ. Astra works offline: it does not go into
     the per-step reward (a call takes about 8 s and costs money). Its limits so far: it hears
     mono, it missed a pitch change and several small timbre changes in its first run, and its
-    taste has not been checked against a person. It is paid: `--dry-run` first, inside the day's
-    budget, and the spend reported after each run.
+    taste has not been checked against a person. It is paid: `--dry-run` first, and the spend
+    reported after each run (no budget limit since the evening of 20 Dec, decision 16).
 11. **The Astra loop's output is valid music (Alex, 20 Dec), so the loop is a generator and a
     teacher.** Its programs and its ranked edits may be used as training data for the diffusion
     editor (stage B of design.md), under decision 6: a model trained on them is not judged by
     Astra alone.
 12. **How deep a step goes is a control, in both loops** (`change`, 0 to 1, live in the player),
     and the reward follows it: a step that was asked to be large is not marked down for being
-    large, and a step nobody can hear is not given full marks.
+    large, and a step nobody can hear is not given full marks. Built on 20 Dec, evening.
 13. **Where a step lands may depend on the steps before** (same place, a new place, several
     places). The controller decides it, as it decides everything about location (decision 2);
     the model is told the recent edits once there is data that carries them. Kept only if it
-    measurably helps (step 0).
+    measurably helps (step 0). **Tested on 20 Dec: no measurable help (finding 12).** `focus`
+    stays in the controller, off unless asked for; the question comes back when a model has been
+    trained on edits that carry their history (step 7).
+14. **The distance between two versions is the distance between their loudness maps**
+    (`audio.profile`, `audio.distance`), and under 0.005 a step is no step: the reward scores it
+    zero on distance and neither loop keeps it. The step bands, in the same units, are in
+    `calibration.json` with their reasons in `calibrate.py`.
+15. **A render is a function of the program.** The engine's offline render gives the same samples
+    for the same program, and nothing that breaks this goes into it (CLAUDE.md, rules).
+16. **No budget limit on the paid API** (Alex, 20 Dec, evening: "I have my own limit watcher
+    online - that's my responsibility"). The ledger still records every call; `--dry-run`
+    before a batch and the spend reported after it stay.
+17. **The next limit is what the editor proposes, not how deep a step goes or who chooses**
+    (findings 11 and 15). Until the editor has been trained on edits a listener preferred (steps
+    4b and 7), a higher `change` only moves a set away from its seed faster. `jam` keeps the
+    first controller's sizes unless `--change` is given, and the reward's choice unless
+    `--select enjoyment` is.
+18. **Audiobox is no longer only an observer where `--select enjoyment` is used**; a session
+    chosen that way is judged by Astra and by ear, not by Audiobox (decision 6).
 
 ## Plan
 
-### 0. Depth: a step that can be heard, steered, and aimed (Alex, 20 Dec; first in the next session)
+### 0. Depth: a step that can be heard, steered, and aimed (done on 20 Dec, evening)
 
-**Measure it first, in both loops.** "Distance travelled" as a number that every run reports:
-the audio distance of each kept step and from the opening to the current version (the descriptor
-of `audio.describe`, or CLAP when the critics are loaded), the share of the opening's layers
-still untouched, and the share of steps a listener calls "the same". Today's values for the Astra
-loop are in finding 7; the same numbers for the logged diffusion sessions (`runs/roll1-*`,
-`runs/realtime-sft-techno`) are the first thing to compute, since nobody has measured whether
-that loop moves more or less. A first target, to revise once there are numbers: at `change` 0.5 a
-kept step moves the sound by 0.02 or more (five times today's median) with at least 90% of
-candidates still valid, and eight steps take a set as far from its opening as two pieces of one
-style are from each other.
+Built and measured (eval.md, "Depth of a step"; design.md, "Depth and place of a step"). What is
+left of it:
 
-**`change` in the diffusion loop** (the first item of step 2, now with a shape). `Session.step`
-reads it from `/live/state` (the channel and the slider exist), `--change` sets its start, and it
-is logged with every step. What it sets in `InfillProposer`:
-
-| `change` | Windows in one step | What is masked |
-|---|---|---|
-| 0 to 0.2 | one | one number, one string or one method chain (number holes are a new hole kind) |
-| 0.2 to 0.5 | one | part of a layer, the re-mask strength rising from 0.25 to 0.9, or the whole layer |
-| 0.5 to 0.8 | two | two layers, or a layer and a new one |
-| 0.8 to 1 | up to half of the layers | several layers rewritten, with a layer added or dropped |
-
-- Several windows on the 8B model: its prompt has one hole (suffix, prefix), so windows are filled
-  one after another, each with the fills before it already in place. That is one model call per
-  window: at 0.89 s a candidate, three windows for six candidates are about 16 s of model time
-  against a step of 15.5 s, so the number of candidates falls or `cycles_per_step` rises with
-  `change`. The fixed-canvas model
-  (open-dcoder) can mask several spans of one canvas and fill them in one pass: measure both.
-- The reward follows the control (decision 12). `edit_ratio` (full marks from 0.02 to 0.45 of the
-  lines) and the transition term (`edit_distance` from 0.0006 to 0.13, `level_jump_db` up to
-  3.5 dB) become bands around what `change` asks for, with a floor under which a step counts as
-  no step. After that, `bakeoff score` again (CLAUDE.md).
-- The Astra loop has `change` and reads it live. To change there: the default (0.35, one layer)
-  goes up or the examples run longer than three steps; a candidate the listener calls "the same"
-  is not kept while another is "better"; an edit may remove a layer.
-
-**Where a step lands: stay, move, or several at once** (Alex's idea; decision 13).
-- In the controller first, no training: `InfillProposer` keeps what it edited in the last steps
-  and whether the edit was accepted. With probability `focus` (a second live control, 0 to 1) it
-  stays on the block it edited last and goes deeper there with smaller holes (a string, a chain,
-  a number); otherwise it moves to the block that has gone longest without an edit; at high
-  `change` it takes several blocks. Stay, move or several is logged with every step. The Switch
-  Angel sessions give the first setting: stay three times in four.
-- Then in what the model is told: the recent edits as a header line (`// @last ...`), which
-  finding 5 already asked for. It needs examples that carry a history: the artists' sessions
-  (42 states) and the Astra loop's logs (every step records the edits kept before it and the
-  layer each touched), through the `ingest` of steps 3 and 4b.
-- Then in the training masks (`examples.py`, today one hole per example): two or three holes in
-  one program, and the same block masked again with its previous version visible. Only if the
-  two points above show a gain.
-- The test that decides whether it is worth it: the same seeds and the same `change`, block
-  chosen at random against the focus policy, eight steps each. Compared on distance travelled,
-  on validity, on Astra's verdict for each kept step (`Judge.compare`, both orders) and by
-  Alex's ear on a few. About 0.04 USD a pair.
+- **The floor against a person's ear.** 0.005 comes from the clear cases of fourteen judged steps
+  and a table of known edits; Astra does not hear a third of the steps between 0.02 and 0.1
+  (finding 13). Alex's labels on the 103 judged steps (step 1) say where a person's floor is; then
+  `STEP_FLOOR` and the lower ends of `STEP_DISTANCE` in `calibrate.py` move with it.
+- **The Astra loop removes nothing** and is timid in some examples (finding 14). To try: one of
+  the four edits of a step must take something away (a layer removed, a pattern thinned), as a
+  rule of the request and not as a permission; a candidate under the least distance of its
+  `change` (not only under the floor) goes back to the writer once.
+- **The learned scale.** The step bands for CLAP distances were put there by rank from the
+  loudness map's (design.md) and have run in the twelve sessions of the selection experiment
+  only (`runs/depth2-*`), where the reward kept an edit in 42 and 58% of steps against about 90%
+  without the critics. Whether the CLAP floor of 0.0047 is where a step becomes audible has not
+  been looked at.
+- **Wavetables** still render differently the first time a page loads their table (research.md,
+  section 6).
+- **CLAP took a random ten seconds of a longer clip** (`rand_trunc` in its processor; found and
+  fixed late on 20 Dec: `critics.Clap.embed` now takes the first ten). Four cycles are longer
+  than ten seconds under 96 bpm, so with the critics loaded the style term and the learned
+  distances of ambient and lo-fi sets were not the same twice. The second CLAP's readings of
+  eight-cycle clips in eval.md (the sweep's style similarity) carry that noise, in the second
+  decimal. The calibration sample was embedded the old way; slow programs are few in it.
+- `focus` in training: the `@last` line and the `// was:` lines exist in `ingest`; the proposer
+  does not write them yet, because no model has been trained to read them (step 7).
 
 ### 1. Labels, and which judge to trust (Astra now; Alex's time, about 1 h, when music can be loud)
-- **Astra goes first and does not wait for Alex** (decision 10). To build: pairs from the logged
-  sessions. `steps.jsonl` holds code, not audio, so render `prev_code` and `code` of a step
+- **Built on 20 Dec, evening: `python -m evercycle.judge runs RUN... --pairs steps|span|both|versus`**
+  renders pairs from any session log and has Astra compare them. Done with it: the 36 sessions
+  of the sweep, opening against end, and 103 of their kept steps (`runs/judge/depth1-*.jsonl`;
+  eval.md). **These 139 pairs are the first set for Alex's labels**: Astra's verdict and Audiobox
+  agree that the sessions get worse, a person has not heard them, and everything after this
+  rests on whether that is true. The A/B page for it is still to build.
+- **Astra goes first and does not wait for Alex** (decision 10). Pairs from the older logged
+  sessions: `steps.jsonl` holds code, not audio, so render `prev_code` and `code` of a step
   through the engine (8 cycles each) and give the two clips to `Judge.compare`, the way
   `judge steps` does for audition files. The logged runs (`runs/roll1-*`, `runs/eval-*`,
   `runs/realtime-sft-techno`) hold 955 accepted edits and 5,352 candidates. A pair asked in both
@@ -276,11 +328,23 @@ it already has, the engine server keeps the latest values in `/live/state`, and 
 reads them at the start of every step. Each also gets a command-line flag for its starting value,
 and the values in force are logged with every step.
 
-**Built on 20 Dec:** the channel and the panel. The server keeps controls (`POST /live/control`
+**Built on 20 Dec, evening:** `Session.controls` reads style, energy, change, focus and
+temperature from `/live/state` before every step when the session runs with `--live`; `jam` has
+`--change`, `--focus`, `--temperature`, `--cycles-per-step`; the values in force are logged with
+every step. The style text sets the `@style` tag and the reward's prompt, on the common range
+for a prompt without one of its own (the per-prompt range from stored embeddings is not built).
+Not built: the layer limit as a control, trance seeds.
+
+**Built on 20 Dec, afternoon:** the channel and the panel. The server keeps controls (`POST /live/control`
 or a `control` message on the websocket; `engine.controls()` and `engine.control(...)` in Python)
 and tells every open player; the player page has a panel with style, instruction, change per
-step and energy. The Astra loop reads them before every step (`evolve run --live`). **Not built:**
-`Session.step` of the diffusion loop does not read them yet; the three items below are that work.
+step and energy (focus since the evening). The Astra loop reads them before every step
+(`evolve run --live`). The three items below are what was asked; the first and the third are
+built, and the second is built with its range measured: on 40 bench items the SFT editor's fills
+are valid in 96 to 97.5% of cases at every temperature from 0.3 to 1.1 and in 86% at 1.3, while
+the distinct fills among four rise from 3.3 to 4.0 (`runs/bakeoff/temperature-sft.json`). The
+slider runs from 0.3 to 1.1; valid and distinct together are best at 1.1 (96%, against 91% at
+the default of 0.7), which nobody has listened to.
 
 - **How much code changes in one step** (`--change 0..1`, a slider): moved to step 0, where it
   comes first. Today it is fixed inside `InfillProposer`: a whole new layer when growing,
@@ -324,10 +388,15 @@ step and energy. The Astra loop reads them before every step (`evolve run --live
   Audio of the usable ones, with stand-in kicks: `data/sessions/audition/switchangel/`.
   Alex listened (20 Dec) and kept three: `cold-machines-2`, `five-notes`, `ctm` (42 states). The
   other five files and their audio are in `data/sessions/dropped/switchangel/`.
-- **Still to build:** `ingest`, which writes training examples: each final state as now, each
-  consecutive pair as an edit example with the previous version of the block visible, and the
-  recent edits as a header line, which is what gives the model a memory of the session
-  (finding 5). Training on this dialect means the editor must run with the same prelude.
+- **Built on 20 Dec, evening: `python -m evercycle.ingest`** writes training examples in the form
+  `train_bd.py --holes` reads: each step that wrote a layer as a hole with the previous version
+  of the layer above it (`// was:` lines) and the recent edits as a header line (`// @last`),
+  which is what gives the model a memory of the session (finding 5); and each last version as
+  plain layer holes. 48 examples from the three sessions. `--min-moved 0.005` leaves out steps
+  nobody hears and needs the engine with the artist's prelude. Training on this dialect means
+  the editor must run with the same prelude.
+- **The artists' steps measured** (`travel --prelude`): 0.059 a step at the median, and seven of
+  the 39 are silent in our render (a stand-in for a wavetable, a layer that is not playing yet).
 - **Switch Angel's repositories are in `/home/alex/projects/switchangel/`** (cloned 20 Dec):
   - `strudel-scripts/prebake.strudel`: the custom function library their code relies on, 31
     registered functions (`acidenv`, `trancegate`, `ifit`, `rlpf`, `fill`, `glitch`, ...) and
@@ -375,16 +444,19 @@ step and energy. The Astra loop reads them before every step (`evolve run --live
   `runs/evolve/genres/index.html`): they sound good (decision 11); their weak point is how little
   they change (finding 7, step 0). Not asked yet: whether, step by step, the kept candidate is
   the one Alex would keep. The candidate clips are in the same pages for that.
-- The loop is a teacher (design.md, stage B). To build: `ingest` for its logs
-  (step 3 needs the same for artists' sessions): every kept edit as an edit pair with the previous
-  version of the layer visible, the notes of the edits kept so far as the header line that gives
-  the model a memory (finding 5). `ranked.py` already reads these logs: a one-layer edit is logged
+- The loop is a teacher (design.md, stage B). **`ingest` reads its logs since 20 Dec, evening**
+  (94 examples from the first thirteen; `--candidates better` adds the edits its listener
+  preferred and did not keep): every kept edit as an edit pair with the previous version of the
+  layer visible, the notes of the edits kept so far as the header line that gives the model a
+  memory (finding 5). `ranked.py` already reads these logs: a one-layer edit is logged
   as the hole a fill of the diffusion editor has. Cost of data: 0.11 USD a step of four edits, so
   1,000 steps (4,000 edits, 1,000 of them chosen by a listener) are about 110 USD. Check the tuned
   model for copying Astra's phrases, and judge the round with Audiobox and by ear, not with Astra.
-- Known weaknesses to fix before scale: steps too small to hear and only three of them (step 0
-  comes first: data made of inaudible edits would teach the editor exactly the fault of finding
-  7); twelve of the thirteen examples are in F or F sharp (give each brief a key); the listener scores a candidate a point above the playing version whatever it
+- **Data to make first** (decision 17: this is where better edits come from): examples of 8 to 12
+  steps at `change` 0.5 and 0.8, a key in every brief, about 0.11 to 0.15 USD a step, so 1,000
+  steps are 110 to 150 USD. The floor and the longer examples are in (step 0); what is not:
+- Known weaknesses to fix before scale: an edit never removes a layer and some examples refine
+  where they were asked to change (finding 14); twelve of the thirteen examples are in F or F sharp (give each brief a key); the listener scores a candidate a point above the playing version whatever it
   is, so `--elitist` must compare within one call, never across steps; an edit of one layer
   hardly moves the measured energy, so an energy target needs `--change` above 0.5 or several
   steps; three steps are a short session (the Switch Angel sessions run 13 to 15 states).
@@ -401,7 +473,21 @@ step and energy. The Astra loop reads them before every step (`evolve run --live
   (finding 8), and steps large enough to hear (finding 7). One modifier or one number at a time
   is how a person works, but a person's every edit is audible; ours are not yet.
 
-### 6. Fix the reward with what step 1 shows
+### 6. A selector that hears, then the reward
+- **Tried on 20 Dec with Audiobox as the selector** (`--select enjoyment`; eval.md, "A listening
+  model as the selector"): it raises its own number and does not rescue a session by Astra's ear
+  (finding 15).
+- **Astra hears every candidate of a step** (decision 17). The reward keeps its job as a gate and
+  a first sieve; the three or four candidates it would have heard are rendered for eight cycles
+  and played to the listener of `evolve` next to the playing version (`PICK_TASK`, about 0.05 USD
+  a step), and a candidate is kept only when the listener calls it better. To build: a chooser
+  in `loop.Session` beside `select`, and the listener of `evolve.Evolution` as a function it can
+  call. First as a measurement: the sweep's three seeds, twelve steps, `change` 0.35 and 0.65,
+  about 4 USD, and the count that matters is in how many steps any candidate is called better.
+  Astra must not be the only judge of a set Astra chose (decision 6): Audiobox on the same
+  sessions, and Alex's ears.
+- The same sessions are training data of the kind `ranked.py` wants, with a listener's choice in
+  place of the reward's order.
 - Put the trusted judge into `critics.load(reward=...)` if it is a local model (Audiobox, a
   preference model); refit with `python -m evercycle.calibrate collect` and `fit --write`; rescore
   with `bakeoff score`. Astra is not a per-step critic (decision 10): it ranks offline.
@@ -420,6 +506,12 @@ step and energy. The Astra loop reads them before every step (`evolve run --live
   The remaining bench failures are fills that change nothing audible and fills that clip the mix.
 - Retrain open-dcoder on the cleaned corpus; try diffu-GRPO on it (dLLM library) once the reward
   is trusted.
+- **Edit examples exist** (`data/edits/` once `ingest` has been run with `--min-moved 0.005`):
+  142 today. With the Astra data of step 4b, fine-tune from `models/diffcoder-sft` with `--holes`
+  and corpus replay; then teach the proposer to write the `@last` line and the `// was:` lines it
+  was trained on (`examples.was`, `data.header`), and run the `focus` test again (decision 13).
+- Number holes (`examples.number_example`) are in no training mix yet. The SFT model fills them
+  anyway: at `change` 0.1 99 to 100% of its candidates were valid.
 
 ### 8. Longer evaluation
 - One-hour sessions over several seeds and all styles; novelty and repetition curves; FAD or
@@ -463,3 +555,5 @@ step and energy. The Astra loop reads them before every step (`evolve run --live
     that pay attention to previous changes, because sometimes the same place needs another
     update, in other cases the edit should switch to a new window, and several windows of a big
     script can be updated at once. In the plan as step 0, findings 7 and 8, decisions 12 and 13.
+13. **Budget (20 Dec, evening):** "Please, disable astra budget limit. I have my own limit watcher
+    online - that's my responsibility." Done (decision 16).

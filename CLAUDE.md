@@ -13,7 +13,8 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
   - Core (numpy only): `engine.py` client, `blocks.py`, `features.py`, `audio.py`, `reward.py`
     (+ `calibration.json`), `propose.py`, `loop.py`, `cli.py`.
   - Data: `data.py` (normalise, check, tag, split, bench), `examples.py` (training holes),
-    `ranked.py` (rollouts -> training examples), `calibrate.py`.
+    `ranked.py` (rollouts -> training examples), `ingest.py` (sessions -> edit examples),
+    `calibrate.py`, `travel.py` (how far a logged session moves, in sound and in code).
   - Listening judge (a paid API; offline, never in the per-step reward): `judge.py`, GPT-6.3 Astra rates a
     clip or compares two and answers as JSON. It judges iterations in place of a listener or beside one
     (docs/kickoff.md, decision 10). Needs `OPENAI_KEY` in `.env` and pyloudnorm.
@@ -35,6 +36,21 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
   (port 8765, player at `/player.html`). Rebuild after editing `src/page/entry.mjs`.
 - Python: `.venv/bin/python -m pytest -q`; `.venv/bin/evercycle jam` (add `--fast --steps N` for rollouts,
   `--editor diffcoder:models/diffcoder-sft --style techno --critics` for the model editor).
+- Depth and place of a step (docs/design.md): `jam --change 0..1` (0 one number, 0.5 one layer,
+  above that several layers in one step), `--focus 0..1` (1 stays on the layer edited last, 0 moves
+  to the one longest without an edit), `--temperature` (of the model editor), `--live` (style,
+  energy, change, focus and temperature from the player's controls before every step). Without
+  `--change` and `--focus` the first controller decides.
+- Distance travelled: `python -m evercycle.travel RUN...` (run directories of either loop, or
+  folders of them; `--between examples/seeds` for the distance between pieces; `heard RUN...` for
+  the Astra loop's candidates against its verdicts; session files with `--audition DIR`;
+  `--logged` reads what the loop logged itself and needs no engine). The same seeds under several
+  settings: `python -m evercycle.evalrun sweep --editor X --name N --changes none,0.2,0.5 --focus
+  none,0.75`, then `travel runs/N/*`.
+- Edit examples for the next fine-tune: `python -m evercycle.ingest SESSIONS_OR_RUNS... --out
+  data/edits/NAME.jsonl` (`--min-moved 0.005` leaves out steps nobody hears and needs the engine,
+  with `--prelude` and `--packs` for artists' sessions; `--holdout` names sessions kept for
+  evaluation); `train_bd.py --holes` reads the result.
 - GPU jobs: prefix with `CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0` (the 4090; the two 1080 Ti
   are not supported by this torch build). One 8B job at a time: it needs 16-20 GB.
 - Bench a model: `python -m evercycle.bakeoff generate --model X`, then `score --model X`, then `report`.
@@ -54,8 +70,9 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
 - Sample packs: the engine loads the packs of `engine/src/packs.mjs` marked `default` on top of the
   strudel.cc palette; `EC_PUBLIC_PACKS=none|all|id,id` chooses others. A pack only adds names.
   `GET /sounds` lists everything playable. Live controls: `POST /live/control`, read in `/live/state`.
-- LLM judge: `python -m evercycle.judge rate CLIP... | compare A B | steps AUDITION_DIR | usage`
-  (a clip is `file.wav` or `file.wav@START-END` in seconds; `--style`, `--effort`, `--no-swap`).
+- LLM judge: `python -m evercycle.judge rate CLIP... | compare A B | steps AUDITION_DIR | runs RUN... | usage`
+  (a clip is `file.wav` or `file.wav@START-END` in seconds; `--style`, `--effort`, `--no-swap`;
+  `runs` renders pairs from the logs of either loop: `--pairs steps|span|both|versus`, `--every N`).
   `--dry-run` prints the calls and their expected cost without making them. Results go to
   `runs/judge/`, every call with its tokens and cost to `runs/judge/usage.jsonl`.
 - Install Python packages with `uv pip install --python .venv/bin/python ...`. A plain
@@ -71,9 +88,10 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
   `seq` and `stack` as globals and overwrites same-named page functions.
 - Do not call `renderPatternAudio` from @strudel/webaudio: its published build drops every event
   with reverb or delay (docs/research.md). Offline audio goes through `render` in `entry.mjs`.
-- Calls to the OpenAI API cost money: make them only through `judge.Judge.ask`, which keeps the ledger
-  and refuses a call that could pass the day's budget (`EC_JUDGE_BUDGET_USD`, 5 USD unless set; `--budget`
-  for one run). Run `--dry-run` before a batch, and say what was spent after it (`judge usage`).
+- Calls to the OpenAI API cost money: make them only through `judge.Judge.ask`, which keeps the ledger.
+  There is no budget limit since 20 Dec 2026: Alex watches the spend with a limit watcher of their
+  own and asked for the limit to be removed (`EC_JUDGE_BUDGET_USD` or `--budget` sets one for a run
+  that wants it). Still run `--dry-run` before a batch, and say what was spent after it (`judge usage`).
   A text that many calls share goes in as `prefix` (cached); a new kind of call needs no new door.
 - What the Astra loop says about its own output is not evaluation: Astra wrote it and Astra chose it
   (docs/kickoff.md, decision 6). A person's ears or a held-out judge decide.
@@ -81,3 +99,10 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
   rendered with the default palette. Pin a new pack to a commit and state its licence in `packs.mjs`.
 - After changing the reward or `calibration.json`, rescore (`bakeoff score`): generation is kept
   separate from scoring for that reason. Evaluation-only judges stay out of `critics.load(reward=...)`.
+- After changing `audio.profile` or `audio.distance`: `python -m evercycle.calibrate collect
+  --distances-only`, then `fit --write`, then rescore. The step bands and the floor
+  (`STEP_FLOOR`, `STEP_DISTANCE` in `calibrate.py`) are in the units of that distance.
+- An offline render must be the same twice: the reward takes the difference between two renders
+  for the edit. Anything new that draws a random number or waits for the audio clock inside
+  `render` in `entry.mjs` breaks that (docs/research.md, section 6). Compare programs with the
+  `digest` of `/events`, not with its `haps`, which carry a few controls only.

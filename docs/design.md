@@ -31,18 +31,57 @@ One step (`src/evercycle/loop.py`; the editor is a model from `evercycle.models`
    kind* (a role comment such as `// bass` chosen from the roles the program lacks). The model
    never chooses locations (see research.md section 3).
 2. **Editor** proposes K candidates (`InfillProposer` in `propose.py`): add a layer under the role
-   comment; rewrite a layer; re-mask part of a layer; refill one pattern string or one effect
-   chain; or drop a layer (no model needed).
+   comment; rewrite a layer; re-mask part of a layer; refill one pattern string, one effect
+   chain or one number; or drop a layer (no model needed). How many of these one candidate
+   holds, and on which layer, is set by two controls: see "Depth and place of a step" below.
 3. **Repair**: a fill the engine rejects is not thrown away. The parser's error line is mapped back
    to tokens, the fill is re-masked from there and denoised again (two rounds at most).
 4. **Cheap gate**: static guard, evaluation, 4 cycles of events (~10 ms each). Bad candidates die here.
 5. **Listening pass**: the best few are rendered offline in parallel (0.5-5 s each at 22 kHz,
    depending on reverb and layer count) and measured.
-6. **Choice**: softmax over reward among valid candidates; the edit must not be worse than staying
-   put, unless nothing has changed for a few steps.
+6. **Choice**: softmax over reward among the valid candidates that can be heard as a step (a
+   candidate under the reward's floor is no step, and one that plays the very same events is
+   not even rendered); the edit must not be worse than staying put, unless nothing has changed
+   for a few steps.
 7. **Commit** on a multiple of 4 cycles. The player keeps the old program if the new one fails there.
 
 Playback never waits for the model: a slow or failed step just means the current program keeps playing.
+
+### Depth and place of a step
+
+Two numbers steer every step. Both are live controls of the player page (`Session.controls`
+reads `/live/state` when the session runs with `--live`), flags of `evercycle jam`, and logged
+with every step. Without them the first controller's behaviour is kept: one layer drawn at random
+and one of four kinds of hole.
+
+**`change`, 0 to 1: how deep a step goes.**
+
+| `change` | Windows in one candidate | What is masked |
+|---|---|---|
+| 0 to 0.2 | one | one number, one string or one method chain; a layer is never added or dropped |
+| 0.2 to 0.5 | one | part of a layer, the re-mask strength rising from 0.25 to 0.9, or the whole layer; a layer added or dropped when the conductor asks |
+| 0.5 to 0.8 | two | two layers rewritten, or one rewritten and one added or dropped |
+| 0.8 to 1 | up to half of the layers | that many layers rewritten, with a layer added or dropped |
+
+Stable-DiffCoder's prompt has one hole, so the windows of a candidate are filled one after
+another, each with the fills before it in place. After the first window every candidate has its
+own program. The adapter denoises rows with different prompts in one pass (`fill_many`: rows are
+padded on the left to one length and do not attend to their padding), so a step costs one model
+call per window whatever the number of candidates: two calls for a two-layer step, about 10 s
+for six candidates (`InfillProposer._run_all`; eval.md has the times). A model that fills one
+context at a time gets a call per candidate and window, and fewer candidates
+(`propose.affordable`: 6, 4, 3). Every hole of such an edit is logged (`holes`).
+
+**`focus`, 0 to 1: where a step lands.** The controller remembers when each playing layer was last
+written by a kept edit (`InfillProposer.feedback`). With probability `focus` the next step stays
+on the layer the last kept edit wrote, and goes deeper there (one of its strings, or its chain,
+next to the re-mask); otherwise it moves to the layer that has gone longest without an edit.
+After two steps in a row with nothing kept it moves on whatever `focus` says. Edits of several
+windows take the focus layer first and the oldest layers after it. Every candidate is logged
+with where it landed: `stay`, `move`, `several`, `new` or `drop`.
+
+The reward follows `change` (next section but one): a step is held against the size that was
+asked for, so the two controls are not fought by the scoring.
 
 ## Inputs
 
@@ -101,7 +140,7 @@ checkpointing peaks near 20 GB at 3,000 tokens per batch; the two learned critic
 | Stage | Data | Objective | State |
 |---|---|---|---|
 | A. Language | 13,400 Strudel-Synth programs with at least three layers that evaluate, name only existing sounds and have no events the synth refuses, normalised to `$:` layers | Structured masks (`examples.py`): a whole layer (60%), one pattern string (20%), one method chain (20%). Header tags and the layer comment visible. | done for both models |
-| B. Editing | Layer ablation is stage A's layer mask. Artists' sessions (kickoff.md, step 3) and teacher-written ones: the Astra loop below writes steps of four edits with a listener's verdict on each. Turning either into examples (`ingest`): not built. | Same objective with the previous version of the block visible | partial |
+| B. Editing | Layer ablation is stage A's layer mask. Artists' sessions (kickoff.md, step 3) and teacher-written ones: the Astra loop below writes steps of four edits with a listener's verdict on each. `python -m evercycle.ingest` turns either into examples (142 on 20 Dec). | Same objective with the previous version of the block visible (`// was:` lines above the hole) and the edits before it in the header (`// @last`) | data path built, nothing trained |
 | C. Reward-ranked iteration | `evercycle jam --fast` rollouts with the model as editor; every candidate is logged with the hole it filled (`ranked.py`) | Fine-tune on the diverse top slice mixed with corpus replay; repeat | first round: see eval.md |
 
 How each model is trained:
@@ -145,6 +184,13 @@ before what became of it. Measurements of the render (level, clipping, spectrum,
   pattern language in which every line was run through the engine first, the sound palette built
   from the engine's own list (`GET /sounds`), and what separates a shaped sound from a first
   patch. It is the cached prefix of every writing call.
+- **A step has to be heard.** A candidate that moves the sound by less than the reward's floor
+  (`audio.distance` to the playing version under 0.005) is not played to the listener, and the
+  writer is told so with the number. The writer cannot hear how little an edit did, so every
+  request carries how far each kept edit moved the sound, how far the set is from its opening,
+  and the least a step of the size asked for (`change`) should move it. Among the candidates the
+  listener calls better than the playing version the weighted scores choose; one it calls "the
+  same" is kept only when nothing is better.
 - **What it is not**: an evaluation. Astra chooses among its own edits, so its scores say what it
   preferred (kickoff.md, decision 6). Validity is the engine's verdict; whether the music is good
   is for a person and for held-out judges. Every candidate's clip is kept so that a person can
@@ -174,11 +220,38 @@ A band gives full marks between the 5th and 95th percentile of corpus programs.
 |---|---|---|---|
 | align | 0.20 | similarity of the audio to the style prompt (CLAP), on a range fitted per style: the median corpus program scores 0, the 99th percentile 1 | done (`critics.py`) |
 | health | 0.20 | event density, voices, polyphony, grid fit, rhythmic entropy, share of notes in the **session** key, bass present | done |
-| transition | 0.20 | audio distance to the previous version inside the range one-layer edits have (10th-90th percentile), level jump <= 3.7 dB, tempo kept | done; CLAP embedding when loaded, cheap descriptor otherwise, each with its own band |
-| novelty | 0.15 | distance to the nearest of the last 48 accepted states, at least a small edit away | done |
+| transition | 0.20 | audio distance to the previous version inside the band the `change` control asks for (without it: the range one-layer edits have, 10th-90th percentile), zero under the floor; level jump inside the limit for that `change` (3.5 dB at 0.5); tempo kept | done; CLAP embedding when loaded, loudness map otherwise, each with its own band |
+| novelty | 0.15 | distance to the nearest of the last 48 accepted states, at least a small edit away (or the least step that was asked for, when that is smaller) | done |
 | structure | 0.10 | energy close to the conductor's target arc | done |
 | quality | 0.10 | level, crest factor, spectral balance, DC, clipping below the gate | technical part done; no learned aesthetics in the reward yet |
-| discipline | 0.05 | patch touches 2-45% of lines | done |
+| discipline | 0.05 | patch touches the share of lines the `change` control asks for (3-45% at 0.5; without it 2-45%) | done |
+
+**Distance between two versions** (`audio.profile`, `audio.distance`). Each render becomes a map
+of loudness over 48 log-spaced bands and 16 time slots a cycle, in dB under its loudest cell and
+cut off 40 dB below it. The distance is the share of that plane that differs: a cell counts from
+1.5 dB of difference, fully at 12 dB. It is level-independent and reads 0 for two renders of the
+same events. It replaced, on 20 Dec, a vector of time-averaged band statistics, which could not
+see when in the bar something happens: a four-on-the-floor kick rewritten as `bd(3,8)` moved it
+by 0.0009, under the level of a changed reverb size (measurements in eval.md).
+
+**The step bands** (`reward.step_bands`, numbers in `calibration.json`, reasons in
+`calibrate.py`). Under the floor of 0.005 a step is no step, whatever was asked: it scores zero
+on distance and the loop does not keep it. Above it the score rises on a log scale to the least
+distance asked for, is 1 up to the largest, and falls beyond:
+
+| `change` | Distance asked for | Largest level jump | Share of lines |
+|---|---|---|---|
+| 0 | 0.008 to 0.06 | 2.0 dB | 1 to 15% |
+| 0.2 | 0.015 to 0.10 | 2.6 dB | 2 to 27% |
+| 0.5 | 0.05 to 0.28 | 3.5 dB | 3 to 45% |
+| 0.8 | 0.10 to 0.40 | 4.4 dB | 7 to 66% |
+| 1 | 0.15 to 0.60 | 5.0 dB | 10 to 80% |
+
+For scale: a step of a person moves the sound by 0.06 (the medians of three Switch Angel
+sessions are 0.057 to 0.059), removing one layer of a corpus program by 0.07 at the median, and
+two seed programs of one style are 0.31 apart. The same anchors exist on the scale of the learned embedding, put
+there by rank: a distance of the loudness map becomes the CLAP distance that sits at the same
+percentile among the one-layer edits of the calibration sample.
 
 **Critics.** The reward uses `laion/larger_clap_music_and_speech`. Audiobox Aesthetics and a second
 CLAP (`laion/clap-htsat-unfused`) are loaded as *observers*: every render is scored by them and
@@ -194,9 +267,24 @@ paying; "stay" competes with every edit; evaluation uses critics the reward neve
 Target styles (v0): techno, electro, drum and bass, Kraftwerk-style electro, hard industrial
 techno; 110-175 bpm. Purpose is fun and research, so non-commercial critics are allowed.
 
-Reward renders are 22.05 kHz, four cycles. Open debts: the reward saturates near 0.97 for anything
+**Renders are the same twice.** superdough draws random numbers for noise, reverb impulse
+responses and the starting phases of supersaw and wavetable voices, and it sets sidechain ducking
+from a callback of the audio clock, which in an offline render arrives after the render has
+passed the event. Two renders of one program therefore differed, for pads and noise by as much
+as a dropped layer on the loudness map. Offline renders now use seeded generators (one per event
+on the page, one per voice in the audio worklet), set the ducking ramps at schedule time, and
+render a program once for nothing when it names a sound the page has not played
+(`engine/src/page/entry.mjs`). The same program gives the same samples on every page; a candidate
+differs from the playing version by its edit only. Known gap: a wavetable sound still renders
+differently the first time a page loads its table.
+
+Reward renders are 22.05 kHz, four cycles. Open debts: **the reward does not say whether an
+edit is better.** Twelve steps chosen by it leave a seed worse than they found it by Astra's
+ear (30 of 36 sessions) and by Audiobox (24 of 36), at every depth of step (eval.md, "What the
+judges say about those sessions"); a selector that hears is the next thing to put into the loop
+(kickoff.md, step 6). It also saturates near 0.97 for anything
 that passes the gates (the reference layers score 0.981 on the bench and the rule editor 0.973), so
-among valid candidates it is the style term and the energy arc that discriminate; a learned
+among valid candidates it is the style term, the energy arc and since 20 Dec the size of the step that discriminate; a learned
 preference model (MuQ-Eval or CMI-RM, both on Hugging Face, both needing their own code) is not
 integrated; no human Good/Bad labels have been collected to check which judge agrees with Alex.
 

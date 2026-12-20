@@ -8,7 +8,9 @@ purely textual and lossless: `"".join(b.text for b in blocks) == code`.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
+from typing import Any
 
 LABEL = re.compile(r"^(_?[A-Za-z$][\w$]*_?)\s*:(?!:)")
 _OPENERS = {"(": ")", "[": "]", "{": "}"}
@@ -142,3 +144,35 @@ def infill_context(blocks: list[Block], index: int, keep_comment: bool = True) -
         head = target.text[: len(target.text) - len(target.body)]
         prefix += head
     return prefix, join(blocks[index + 1 :])
+
+
+# --- what an edit did ----------------------------------------------------------------------
+
+
+def fold(text: str) -> str:
+    """A layer's statement as a comparable text: whitespace folded."""
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def bodies(code: str) -> list[str]:
+    """The layers of a program as comparable texts (statement only, without comment lines)."""
+    return [fold(b.body) for b in split(code) if b.kind == "layer"]
+
+
+def edit(old: str, new: str) -> dict[str, Any]:
+    """What one step did to the layers: which texts went, which came, and what kind of edit
+    that is: add | drop | rewrite (one layer) | several | header (tempo, comments) | none."""
+    a, b = Counter(bodies(old)), Counter(bodies(new))
+    removed, added = sorted((a - b).elements()), sorted((b - a).elements())
+    if not removed and not added:
+        kind = "header" if old != new else "none"
+    elif len(removed) + len(added) == 1:
+        kind = "add" if added else "drop"
+    else:
+        kind = "rewrite" if len(removed) == len(added) == 1 else "several"
+    return {"kind": kind, "layers": max(len(removed), len(added)), "removed": removed, "added": added}
+
+
+def stays(before: dict[str, Any], now: dict[str, Any]) -> bool:
+    """True when an edit works on a layer that the edit before it wrote."""
+    return bool(set(now["removed"]) & set(before["added"]))

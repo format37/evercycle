@@ -104,3 +104,43 @@ test('events: values the synth would refuse are reported', async () => {
   const good = await server.engine.events(CODE, { cycles: 1 });
   assert.deepEqual(good.invalidEvents, []);
 });
+
+// Regression (docs/research.md, section 6): superdough draws random numbers for noise, reverb
+// impulse responses and supersaw phases, so two renders of one program differed by more than a
+// small edit does. The reward takes the difference between two renders for the edit.
+test('render: the same program gives the same samples twice', async () => {
+  const code =
+    'setcpm(120/4)\n$: s("bd*4").duckorbit(2).duckdepth(0.8)\n' +
+    '$: note("<[c3,eb3,g3] [bb2,d3,f3]>").s("supersaw").room(0.6).roomsize(4).orbit(2)\n' +
+    '$: s("crackle*4").density(0.05)\n$: s("white*8").decay(0.05).gain(0.3)';
+  const first = await server.engine.render(code, { cycles: 2, sampleRate: 22050 });
+  assert.equal(first.ok, true, first.error);
+  assert.equal(first.failedEvents, 0, JSON.stringify(first.failures));
+  const a = pcm(first);
+  const b = pcm(await server.engine.render(code, { cycles: 2, sampleRate: 22050 }));
+  assert.equal(a.length, b.length);
+  let worst = 0;
+  for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]));
+  assert.ok(level(a, 0, 1) > 300, 'the program is audible');
+  assert.ok(worst <= 2, `two renders differ by up to ${worst} of 32768`); // the float sum of a chord's voices
+});
+
+// Regression: superdough times a duck with a callback of the audio clock, which an offline render
+// does not wait for; the duck landed after the event, somewhere else in every render.
+test('render: a duck lands on its event', async () => {
+  const bass = '$: note("c3").s("sawtooth").lpf(2000).orbit(2)';
+  const free = pcm(await server.engine.render(`setcpm(60)\n$: s("bd").gain(0)\n${bass}`, { cycles: 1 }));
+  const ducked = pcm(await server.engine.render(`setcpm(60)\n$: s("bd").gain(0).duckorbit(2).duckdepth(1).duckattack(0.4)\n${bass}`, { cycles: 1 }));
+  assert.ok(level(free, 0.02, 0.1) > 500, 'the bass plays from the start');
+  assert.ok(level(ducked, 0.02, 0.1) < 0.2 * level(free, 0.02, 0.1), `ducked ${level(ducked, 0.02, 0.1)} against ${level(free, 0.02, 0.1)}`);
+  assert.ok(level(ducked, 0.7, 0.9) > 0.8 * level(free, 0.7, 0.9), 'and comes back after the attack');
+});
+
+test('events: the digest covers the controls the listed events leave out', async () => {
+  const a = await server.engine.events('$: note("c2*4").s("sawtooth").lpf(600).lpenv(2)', { cycles: 1 });
+  const b = await server.engine.events('$: note("c2*4").s("sawtooth").lpf(600).lpenv(6)', { cycles: 1 });
+  const again = await server.engine.events('$: note("c2*4").s("sawtooth").lpf(600).lpenv(2)   // the same', { cycles: 1 });
+  assert.deepEqual(a.haps, b.haps, 'the filter envelope is not among the listed controls');
+  assert.notEqual(a.digest, b.digest);
+  assert.equal(a.digest, again.digest);
+});
