@@ -3,6 +3,7 @@ controller, the reward bands that follow `change`, and the distance a session tr
 
 import json
 import random
+from collections import Counter
 
 import numpy as np
 
@@ -123,7 +124,7 @@ def test_later_windows_are_filled_for_all_candidates_in_one_call():
         def infill_many(self, jobs, kind="layer"):
             self.calls.append(("many", len(jobs), kind))
             assert len({prefix for prefix, _ in jobs}) == len(jobs), "every candidate has its own program by now"
-            return [f'$: s("rim*{i + 2}")' for i in range(len(jobs))]
+            return [f'$: s("rim*{i + 2}").gain(0.{len(self.calls)})' for i in range(len(jobs))]
 
     for change, windows in ((0.65, 2), (0.95, 3)):
         m = Many()
@@ -159,6 +160,76 @@ def test_a_model_that_batches_rows_gets_one_call_per_window():
     m = Rows()
     shrunk = InfillProposer(m, seed=4).propose(CODE, 6, hint="shrink", tags={}, change=0.65)
     assert len(m.calls) == 1 and len(shrunk) == 6 and all(p.code.count("$:") == 3 and "// kick" in p.code for p in shrunk), "a drop is no call"
+
+
+TWINS = CODE + """
+// bass
+$: n("0 ~ 0 [~ 3]").scale("C1:minor").s("sawtooth").lpf(700).decay(0.2)
+
+// pad
+$: n("<[0,2,4] [3,5,7]>").scale("C3:minor").s("supersaw").lpf(1500).room(0.4)
+
+// bass
+$: n("0 ~ 0 [~ 3]").scale("C1:minor").s("sawtooth").lpf(700).decay(0.2)
+"""
+
+
+class Copyist(Model):
+    """What the 8B editor did in a session at change 1: under a role comment that another layer of
+    the program carries too, it writes that layer again; elsewhere something new."""
+
+    def infill(self, prefix, suffix, n, kind="layer"):
+        self.calls.append((kind, n))
+        role = prefix.rstrip("\n").split("\n")[-1]
+        others = [b for b in B.split(prefix + "$: _\n" + suffix) if b.kind == "layer" and b.body.strip() != "$: _"]  # the hole stands out
+        twin = next((b.body.strip() for b in others if b.comment and f"// {b.comment}" == role), None)
+        return [twin or f'$: s("cp*2").gain(0.{len(self.calls)}{i})' for i in range(n)]
+
+
+class CopyistRows(Copyist):
+    batches_rows = True
+
+    def fill_many(self, jobs, kind="layer"):
+        return [self.infill(j["prefix"], j["suffix"], 1, kind)[0] for j in jobs]
+
+
+def test_a_layer_that_cannot_be_rewritten_does_not_cost_the_step():
+    """Seven layers, of which three bass layers and two pads are the same text. A step at change 1
+    rewrites three of the seven, so nearly every plan holds a layer whose rewrite comes back as it
+    was. The first proposer dropped a candidate for one such window: no candidate at all, step after
+    step, and the session stood still (runs/jam-20261220-231802, steps 19 to 33)."""
+    assert len(B.bodies(TWINS)) == 7 and len(set(B.bodies(TWINS))) == 4
+    for model in (Copyist, CopyistRows):
+        for hint in ("vary", "grow"):
+            empty = 0
+            for seed in range(12):
+                props = InfillProposer(model(), seed=seed).propose(TWINS, 6, hint=hint, tags={"key": "C:minor"}, change=1.0)
+                empty += not props
+                for p in props:
+                    took = p.note.split(" + ")  # the windows that changed the program, and no others
+                    written = [x for x in took if not x.startswith("drop ")]
+                    assert p.code != TWINS and (len(p.holes) or (1 if p.hole else 0)) == len(written)
+                    assert "".join(p.hole[:3]) == p.code if p.hole else not written
+                    assert p.where == ("several" if len(took) > 1 else "new" if took[0].startswith("add ") else "drop" if took[0].startswith("drop ") else "move")
+                    assert len(set(B.bodies(p.code))) >= 4 and Counter(B.bodies(p.code))['$: s("cp*2").gain(0.10)'] <= 1
+                    # a step never leaves more copies than it found
+                    assert len(B.bodies(p.code)) - len(set(B.bodies(p.code))) <= 3
+            # A plan of twins only (one of 35 draws of three layers) still gives nothing.
+            assert empty <= 2, (model.__name__, hint, empty)
+
+
+def test_a_fill_that_copies_another_layer_is_no_fill():
+    hole = InfillProposer(Model(), seed=0)._hole(CODE, ("add", "bass"))
+    twin = '$: n("0 ~ 0 [~ 3]").scale("C1:minor").s("sawtooth").lpf(700).decay(0.2)'
+    assert InfillProposer._splice(hole, twin) is None and InfillProposer._splice(hole, twin.replace(" ~ ", "  ~ ") + "\n\n") is None
+    assert InfillProposer._splice(hole, twin.replace("700", "900"))[0].count("$:") == 5
+    # the layer right above the hole counts too: the role comment after it is not part of it
+    last = '$: n("<[0,2,4] [3,5,7]>").scale("C3:minor").s("supersaw").lpf(1500).room(0.4)'
+    assert InfillProposer._splice(hole, last) is None
+    # a rewrite may not turn a layer into its neighbour either
+    blocks = B.split(CODE)
+    bass = next(b.text for b in blocks if b.comment == "bass")
+    assert InfillProposer._splice(InfillProposer(Model(), seed=0)._hole(CODE, ("rewrite", bass)), last) is None
 
 
 def test_without_change_the_first_controller_decides():
@@ -335,10 +406,87 @@ def test_a_session_takes_its_controls_live():
 
     s = Session.__new__(Session)  # the controls need no engine render: only the configuration and /live/state
     s.engine, s.cfg, s.style = Engine(), Config(change=0.3, live=True), "techno"
-    assert s.controls() == {"change": 0.3, "focus": None, "energy": None, "style": "techno", "temperature": None}
-    s.engine.live = {"change": 0.9, "focus": 2, "energy": 0.25, "style": " acid trance ", "temperature": 1.0, "instruction": "for the Astra loop only", "volume": True}
-    assert s.controls() == {"change": 0.9, "focus": 1.0, "energy": 0.25, "style": "acid trance", "temperature": 1.0}
+    assert s.controls() == {"change": 0.3, "focus": None, "energy": None, "style": "techno", "temperature": None, "updates": None}
+    s.engine.live = {"change": 0.9, "focus": 2, "energy": 0.25, "style": " acid trance ", "temperature": 1.0, "updates": 3, "instruction": "for the Astra loop only", "volume": True}
+    assert s.controls() == {"change": 0.9, "focus": 1.0, "energy": 0.25, "style": "acid trance", "temperature": 1.0, "updates": 1.0}
     s.cfg = Config(change=0.3, live=False)
     assert s.controls()["change"] == 0.3, "a session that is not live keeps its own settings"
     s.cfg, s.engine.controls = Config(live=True), lambda: (_ for _ in ()).throw(OSError("engine away"))
     assert s.controls()["change"] is None, "the music does not stop for a control that cannot be read"
+
+
+
+def _session(aligns, cfg, start=0.9):
+    """A session whose candidates are given, not written and rendered: at every step one candidate
+    for each number of `aligns`, with that much added to the style score of what plays. Each can be
+    heard as a step, and nothing else about it differs from what plays."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from evercycle.loop import Session
+    from evercycle.propose import Proposal
+
+    table, turn = {}, np.arccos(0.9)  # consecutive states are 0.1 apart
+
+    def state(code, k, align):
+        table[code] = _rendered(code, [np.cos(k * turn), np.sin(k * turn)])
+        table[code].critics, table[code].observed = {"align": align}, {"aesthetics": {"CE": 5.0 + align}}
+        return table[code]
+
+    class Editor:
+        made = 0
+
+        def propose(self, code, n, **_):
+            out = []
+            for add in aligns:
+                Editor.made += 1
+                new = CODE.replace(".lpf(700)", f".lpf({700 + Editor.made})")
+                state(new, s.step_no + 1, table[code].critics["align"] + add)
+                out.append(Proposal(new, "vary", f"{add:+g}"))
+            return out
+
+    s = Session.__new__(Session)
+    s.engine, s.proposer, s.cfg, s.rng, s.pool = None, Editor(), cfg, random.Random(cfg.seed), ThreadPoolExecutor(2)
+    s.style = s.prompt = s.key = s.log = None
+    s.step_no, s.credit, s.history = 0, 0.0, []
+    s._measure = lambda code, audio=True: table[code]
+    s.current = s.opening = state(CODE, 0, start)
+    s._remember(s.current)
+    return s
+
+
+def test_a_candidate_that_passes_is_not_lost_to_the_draw():
+    """Of three candidates one is not worse than staying put (a quarter of its style term is
+    within `min_gain`). The first loop drew one of the three by reward and tested only that one,
+    so about half of such steps ended with no change."""
+    from evercycle.loop import Config
+
+    for seed in range(20):
+        s = _session([-0.305, -0.064, -0.106], Config(seed=seed), start=0.713)
+        rec = s.step()
+        assert rec["accepted"] and rec["note"] == "-0.064" and rec["gate"] == {"passing": 1, "best_gain": -0.016, "floor": -0.02, "forced": False}
+        assert s.credit == 0.0 and rec["controls"]["updates"] == 0.25
+
+
+def test_updates_sets_how_often_a_step_ends_in_a_change():
+    """Every candidate is a little worse than what plays, so a step changes the program only when
+    a change is owed: `updates` is the least share of steps that do."""
+    from evercycle.loop import Config
+
+    worse = [-0.02, -0.03]  # of the style term; a quarter of it is the gain, and the line here is 0
+    kept = lambda n=20, **cfg: [s.step()["accepted"] for s in [_session(worse, Config(**{"min_gain": 0.0, **cfg}))] for _ in range(n)]
+    assert kept()[:8] == [False, False, False, True] * 2, "without the control: after three steps with no change, as before"
+    assert kept(updates=0.25) == kept()
+    assert all(kept(updates=1.0)) and not any(kept(updates=0.0))
+    assert kept(updates=0.5)[:6] == [False, True] * 3
+    assert [sum(kept(updates=u)) for u in (0.1, 0.3, 0.7, 0.9)] == [2, 6, 14, 18]
+    # A kept step that was owed says so, and how far under what plays it is.
+    rec = _session(worse, Config(updates=1.0, min_gain=0.0)).step()
+    assert rec["accepted"] and rec["note"] in ("-0.02", "-0.03") and rec["gate"] == {"passing": 0, "best_gain": -0.005, "floor": 0.0, "forced": True}
+    assert _session(worse, Config(updates=0.0, min_gain=0.0)).step()["gate"] == {"passing": 0, "best_gain": -0.005, "floor": 0.0, "forced": False}
+    # A candidate that passes is kept whatever the control says, and it is the one kept when a change is owed.
+    assert all(kept(updates=0.0, min_gain=-0.05))
+    for seed in range(10):
+        assert _session([-0.3, 0.0], Config(updates=1.0, seed=seed)).step()["note"] == "+0"
+    # With enjoyment a set stands still, unless the control asks for changes: then the most enjoyed is kept.
+    assert not any(kept(6, select="enjoyment")) and kept(6, select="enjoyment", updates=0.5) == [False, True] * 3
+    assert _session(worse, Config(select="enjoyment", updates=1.0)).step()["note"] == "-0.02"

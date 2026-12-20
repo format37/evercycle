@@ -39,8 +39,12 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
 - Depth and place of a step (docs/design.md): `jam --change 0..1` (0 one number, 0.5 one layer,
   above that several layers in one step), `--focus 0..1` (1 stays on the layer edited last, 0 moves
   to the one longest without an edit), `--temperature` (of the model editor), `--live` (style,
-  energy, change, focus and temperature from the player's controls before every step). Without
-  `--change` and `--focus` the first controller decides.
+  energy, change, focus, updates and temperature from the player's controls before every step).
+  Without `--change` and `--focus` the first controller decides.
+- How often a step ends in a change: `jam --updates 0..1`, the least share of steps that do (1
+  every step, 0.25 at least every fourth and the default, 0 only when a candidate is not worse
+  than what plays). "no change" is the choice working, not a fault: `jam` prints how the best
+  candidate compares with what plays, and what would have passed.
 - Distance travelled: `python -m evercycle.travel RUN...` (run directories of either loop, or
   folders of them; `--between examples/seeds` for the distance between pieces; `heard RUN...` for
   the Astra loop's candidates against its verdicts; session files with `--audition DIR`;

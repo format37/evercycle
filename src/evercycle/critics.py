@@ -144,8 +144,14 @@ class Aesthetics:
     production quality (PQ), each about 1..10. The reward uses the mean of CE and PQ on 0..1."""
 
     def __init__(self, lo: float = 4.0, hi: float = 8.0):
+        import warnings
+
         from audiobox_aesthetics.infer import AesPredictor
 
+        # Its WavLM encoder gives torch's attention two masks of different types, and torch says so
+        # at every clip it hears: three lines a step between the lines of the loop. Nothing here can
+        # change that call, and the scores are the same either way.
+        warnings.filterwarnings("ignore", message="Support for mismatched key_padding_mask and attn_mask is deprecated", category=UserWarning)
         self.predictor = AesPredictor(checkpoint_pth=None)
         self.lo, self.hi = lo, hi
 

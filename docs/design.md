@@ -41,8 +41,8 @@ One step (`src/evercycle/loop.py`; the editor is a model from `evercycle.models`
    depending on reverb and layer count) and measured.
 6. **Choice**: softmax over reward among the valid candidates that can be heard as a step (a
    candidate under the reward's floor is no step, and one that plays the very same events is
-   not even rendered); the edit must not be worse than staying put, unless nothing has changed
-   for a few steps.
+   not even rendered) and are not worse than staying put. When none is, the step ends with no
+   change, unless a change is owed: see "How often a step ends in a change" below.
 7. **Commit** on a multiple of 4 cycles. The player keeps the old program if the new one fails there.
 
 Playback never waits for the model: a slow or failed step just means the current program keeps playing.
@@ -72,6 +72,18 @@ for six candidates (`InfillProposer._run_all`; eval.md has the times). A model t
 context at a time gets a call per candidate and window, and fewer candidates
 (`propose.affordable`: 6, 4, 3). Every hole of such an edit is logged (`holes`).
 
+A window can give a candidate nothing: the model writes what was there, writes nothing, or
+writes a copy of another layer of the program. Such a window is passed over and the candidate
+goes on with its other windows (its note and `where` name the windows that took); it is dropped
+only when none of them changed the program. A copy of another layer is refused because it adds
+no part, only level, and because it is a trap: asked to rewrite a layer whose twin is in sight,
+the 8B editor writes the twin again. The first proposer dropped a candidate for one lost window
+and let copies in. A session at `change` 1 (`runs/jam-20261220-231802`) came to three equal bass
+layers and two equal arpeggios among nine at step 18; a step there rewrites four layers, nearly
+every plan held one of the five, and from step 19 on no step had a candidate (`heard 0/0`),
+which no setting of `updates` can help. Asked again on that program, the editor gave no
+candidate in 7 of 8 steps before the change and six in 8 of 8 after it.
+
 **`focus`, 0 to 1: where a step lands.** The controller remembers when each playing layer was last
 written by a kept edit (`InfillProposer.feedback`). With probability `focus` the next step stays
 on the layer the last kept edit wrote, and goes deeper there (one of its strings, or its chain,
@@ -82,6 +94,39 @@ with where it landed: `stay`, `move`, `several`, `new` or `drop`.
 
 The reward follows `change` (next section but one): a step is held against the size that was
 asked for, so the two controls are not fought by the scoring.
+
+### How often a step ends in a change
+
+A step with no change is the loop working as designed, not a fault: a candidate is kept when it
+is not worse than staying put, on the terms both have (health, quality, structure and the style
+term; at most `min_gain` = 0.02 under their mean). With the style critic on, the other three
+terms sit near 1 and the test comes down to the style term, which may not fall by more than
+0.08; the version that plays was itself chosen for scoring well, so the better it scores the
+fewer candidates pass. In the 16-step ambient session that raised the question (8B editor,
+`--critics`), 5 steps heard nothing that passed. `jam` prints how the best candidate compares
+with what plays and what would have passed, and logs both (`gate` in `steps.jsonl`).
+
+**`updates`, 0 to 1: the least share of steps that end in a change** (`--updates`, a live
+control, logged with every step). Every step adds `updates` to a credit and a kept edit spends
+one; with a whole one saved up a change is owed, and a draw among all the candidates heard is
+kept even though it is under the line (`forced` in the log).
+
+| `updates` | What happens when no candidate is as good as what plays |
+|---|---|
+| 0 | nothing is kept: the piece stands still until one is |
+| 0.25 | at least every fourth step changes it (the default with the reward: `max_stale_steps` = 3) |
+| 0.5 | at least every second step |
+| 1 | every step that heard a candidate changes it |
+
+With `--select enjoyment` the default is 0 (a set may stand still instead of taking a step
+down); set, it keeps the most enjoyed candidate when a change is owed. The control sets how
+often a step is kept, not how long a step is: that is `--cycles-per-step` (8), and no step is
+shorter than proposing and rendering take (13 to 38 s in that session, against 27 s for eight
+cycles of an ambient seed).
+
+The first loop drew one candidate by reward and tested only that one against staying put, so a
+step could end with no change although another candidate it had heard passed the test: 3 of 8
+such steps in the 16-step ambient session that showed it. The test now comes before the draw.
 
 ## Inputs
 

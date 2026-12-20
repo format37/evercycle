@@ -62,15 +62,19 @@ class Config:
     temperature: float = 0.05  # softmax temperature when choosing among scored candidates
     min_gain: float = -0.02  # accept an edit only if it scores at least this much above staying put
     max_stale_steps: int = 3  # ...unless nothing has changed for this many steps
+    # How often a step must end in a change, 0..1: the least share of steps that do. 1: every step
+    # keeps a candidate; 0.25: at least every fourth; 0: only a candidate that is not worse than
+    # staying put is ever kept. None: 1 / (max_stale_steps + 1) with the reward, 0 with enjoyment.
+    updates: float | None = None
     seed: int | None = None
     # How deep a step goes, 0 (one number) .. 1 (half of the layers), and where it lands, 0 (always
     # the layer longest without an edit) .. 1 (always the layer edited last). None: the first
     # controller's sizes, and a layer drawn at random (propose.InfillProposer).
     change: float | None = None
     focus: float | None = None
-    live: bool = False  # read style, energy, change, focus and temperature from the player's controls before every step
-    # What chooses among the candidates that were heard. "reward": a draw by reward, kept unless it
-    # is worse than staying put. "enjoyment": the candidate a listening model enjoys most (Audiobox
+    live: bool = False  # read style, energy, change, focus, updates and temperature from the player's controls before every step
+    # What chooses among the candidates that were heard. "reward": a draw by reward among those
+    # that are not worse than staying put. "enjoyment": the candidate a listening model enjoys most (Audiobox
     # content enjoyment, loaded as an observer), kept only when it is not below the version that
     # plays; the reward is then the gate and the first sieve, and that model is no longer held out.
     select: str = "reward"
@@ -88,7 +92,7 @@ class Session:
         self.style = style
         self.critics, self.prompt, self.embed, self.observers = critics, prompt or style, embed, observers
         self.step_no = 0
-        self.stale = 0
+        self.credit = 0.0  # every step adds `updates`, a kept edit spends 1; with 1 saved up a step is due a change
         self.history: list[np.ndarray] = []
         self.log = None
         if run_dir:
@@ -107,15 +111,17 @@ class Session:
     def controls(self) -> dict:
         """What steers the next step: the configuration, with the live controls of the player
         page laid over it when the session runs live (docs/kickoff.md, step 2). A control nobody
-        touched is absent there, and the session keeps its own value."""
-        out = {"change": self.cfg.change, "focus": self.cfg.focus, "energy": None, "style": self.style, "temperature": self.cfg.temperature_of_editor}
+        touched is absent there, and the session keeps its own value. `updates` is how often a
+        step must end in a change (Config.updates)."""
+        out = {"change": self.cfg.change, "focus": self.cfg.focus, "energy": None, "style": self.style, "temperature": self.cfg.temperature_of_editor,
+               "updates": self.cfg.updates}
         if not self.cfg.live:
             return out
         try:
             live = self.engine.controls()
         except Exception:  # the music does not stop for a control that cannot be read
             return out
-        for k, top in (("change", 1.0), ("focus", 1.0), ("energy", 1.0), ("temperature", 1.5)):
+        for k, top in (("change", 1.0), ("focus", 1.0), ("energy", 1.0), ("temperature", 1.5), ("updates", 1.0)):
             v = live.get(k)
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 out[k] = float(min(max(v, 0.0), top))
@@ -176,27 +182,41 @@ class Session:
         stay = R.score(cur, cur, self.history[:-1] or None, target, key=self.key)  # value of changing nothing
         valid = [(p, r, s) for p, r, s in scored if s.ok]
         steps = [t for t in valid if t[2].audible]  # a candidate nobody could tell from what plays is no step
-        chosen = None
+        updates = ctl["updates"]
+        if updates is None:  # with enjoyment a set may stand still instead of taking a step down
+            updates = 1.0 / (cfg.max_stale_steps + 1) if cfg.select == "reward" else 0.0
+        self.credit = min(self.credit + updates, 1.0 + updates)
+        due = self.credit >= 1.0 - 1e-9  # a change is owed: a candidate is kept even when none is as good as what plays
+        chosen, gains, floor = None, [], cfg.min_gain
         enjoy = lambda r: ((r.observed or {}).get("aesthetics") or {}).get("CE")
         if cfg.select == "enjoyment":
+            floor = cfg.min_enjoyment_gain
             rated = [t for t in steps if enjoy(t[1]) is not None]
             if rated and enjoy(cur) is not None:
-                pick = max(rated, key=lambda t: enjoy(t[1]))
-                if enjoy(pick[1]) >= enjoy(cur) + cfg.min_enjoyment_gain:  # never a step down: a set may stand still instead
-                    chosen = pick
+                gains = [enjoy(t[1]) - enjoy(cur) for t in rated]
+                if max(gains) >= floor or due:
+                    chosen = rated[int(np.argmax(gains))]
         elif steps:
-            totals = np.array([s.total for _, _, s in steps])
-            w = np.exp((totals - totals.max()) / max(cfg.temperature, 1e-6))
-            pick = steps[self.rng.choices(range(len(steps)), weights=w.tolist())[0]]
             # "stay" pays no transition cost, so compare on the terms both have.
-            base = float(np.mean([v for k, v in stay.terms.items() if k in ("health", "quality", "structure", "align")] or [0.0]))
-            gain = float(np.mean([v for k, v in pick[2].terms.items() if k in ("health", "quality", "structure", "align")] or [0.0])) - base
-            if gain >= cfg.min_gain or self.stale >= cfg.max_stale_steps:
-                chosen = pick
+            shared = lambda s: float(np.mean([v for k, v in s.terms.items() if k in ("health", "quality", "structure", "align")] or [0.0]))
+            gains = [shared(s) - shared(stay) for _, _, s in steps]
+            # The draw is among the candidates that pass, so that one of them is never lost to a
+            # draw that fell on a candidate that does not; among all of them when a change is owed.
+            pool = [t for t, g in zip(steps, gains) if g >= floor] or (steps if due else [])
+            if pool:
+                totals = np.array([s.total for _, _, s in pool])
+                w = np.exp((totals - totals.max()) / max(cfg.temperature, 1e-6))
+                chosen = pool[self.rng.choices(range(len(pool)), weights=w.tolist())[0]]
+        forced = bool(chosen is not None and max(gains) < floor)
 
         record = {
             "step": self.step_no, "t": time.time(), "hint": hint, "tags": self.tags(target), "target_energy": round(target, 3),
-            "controls": {"change": change, "focus": ctl["focus"], "energy": ctl["energy"], "temperature": getattr(model, "temperature", None)},
+            "controls": {"change": change, "focus": ctl["focus"], "energy": ctl["energy"], "temperature": getattr(model, "temperature", None),
+                         "updates": updates},
+            # Why the step was kept or not: how the best candidate compares with staying put (reward
+            # terms both have, or enjoyment), the least that passes, how many passed, and whether a
+            # change was owed and taken from below that line.
+            "gate": {"passing": int(sum(g >= floor for g in gains)), "best_gain": round(max(gains), 4) if gains else None, "floor": floor, "forced": forced},
             "energy": round(cur.energy, 3), "prev_code": cur.code, "proposals": len(proposals),
             "valid": len(valid), "audible": len(steps), "ms": round((time.monotonic() - t0) * 1000), "propose_ms": round((t_proposed - t0) * 1000),
             "candidates": [{"op": p.op, "note": p.note, "code": p.code, "hole": p.hole, "holes": list(p.holes) or None, "where": p.where, "score": s.as_dict(),
@@ -206,11 +226,10 @@ class Session:
         }
         if chosen:
             p, r, s = chosen
-            self.current, self.stale = r, 0
+            self.current, self.credit = r, max(0.0, self.credit - 1.0)
             self._remember(r)
             record.update(accepted=True, op=p.op, note=p.note, where=p.where, score=s.as_dict(), code=p.code)
         else:
-            self.stale += 1
             record.update(accepted=False, code=cur.code)
         if hasattr(self.proposer, "feedback"):
             self.proposer.feedback(cur.code, chosen[0] if chosen else None)

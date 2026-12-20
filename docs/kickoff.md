@@ -335,6 +335,18 @@ every step. The style text sets the `@style` tag and the reward's prompt, on the
 for a prompt without one of its own (the per-prompt range from stored embeddings is not built).
 Not built: the layer limit as a control, trance seeds.
 
+**Built on 20 Dec, night:** `updates` (`--updates 0..1`, a slider of the player page): the least
+share of steps that end in a change. A step with no change was the choice working as designed
+(nothing heard was as good as what plays), which `jam` now says with the number; the control
+says how long the piece may stand still for that reason. The choice also lost candidates that
+passed to the draw; the test comes first now (design.md, "How often a step ends in a change").
+The same night a session at `change` 1 stood still with no candidates at all: the editor copies
+a layer whose twin it can see, and one window that gave nothing cost the whole candidate. Such a
+window is passed over now and a copy of another layer is no fill (design.md, "Depth and place
+of a step"). Not solved: at `change` 1 the layers of that session had grown alike before they
+grew equal (six of nine played the same eight notes), which is the editor reading its own
+output step after step.
+
 **Built on 20 Dec, afternoon:** the channel and the panel. The server keeps controls (`POST /live/control`
 or a `control` message on the websocket; `engine.controls()` and `engine.control(...)` in Python)
 and tells every open player; the player page has a panel with style, instruction, change per
@@ -362,6 +374,7 @@ the default of 0.7), which nobody has listened to.
   style words; it gains force with the data of step 3. A style with seed programs
   (`examples/seeds/<style>-N.js`) also starts from one: add trance (136-140 bpm).
 - Worth adding to the same panel: steps per minute (`cycles_per_step`), and the layer limit.
+  (How often a step is kept is there: `updates`.)
 
 ### 3. Sessions from artists (stage B: the edit pairs the project never had)
 - Alex collects sessions with an external agent; the agent's instructions and the strict format

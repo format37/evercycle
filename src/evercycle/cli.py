@@ -52,7 +52,9 @@ def main(argv: list[str] | None = None) -> int:
     j.add_argument("--temperature", type=float, help="sampling temperature of the model editor (default: the adapter's own, 0.7; valid fills hold from 0.3 to 1.1)")
     j.add_argument("--select", default="reward", choices=["reward", "enjoyment"],
                    help="what chooses among the heard candidates: the reward, or Audiobox enjoyment (needs --critics; a step is kept only when enjoyment does not fall)")
-    j.add_argument("--live", action="store_true", help="read style, energy, change, focus and temperature from the player's controls before every step")
+    j.add_argument("--updates", type=float, help="how often a step ends in a change, as the least share of steps that do: 1 every step, 0.25 at least every fourth, "
+                                                 "0 only when a candidate is not worse than what plays (default: 0.25 with the reward, 0 with enjoyment)")
+    j.add_argument("--live", action="store_true", help="read style, energy, change, focus, updates and temperature from the player's controls before every step")
     j.add_argument("--cycles-per-step", type=int, default=8, help="musical time between edits")
     co = sub.add_parser("corpus", help="check, normalise and tag a directory of programs (data/corpus/programs.jsonl)")
     co.add_argument("--src", default=str(PROJECT_DIR / "data/strudel-synth/answers"))
@@ -152,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"open http://127.0.0.1:{args.port}/player.html and press Start audio")
             run_dir = PROJECT_DIR / "runs" / (args.name or time.strftime("jam-%Y%m%d-%H%M%S"))
             cfg = Config(candidates=args.candidates, render_top=args.render_top, seed=args.seed, change=args.change, focus=args.focus,
-                         live=args.live, cycles_per_step=args.cycles_per_step, temperature_of_editor=args.temperature, select=args.select)
+                         live=args.live, cycles_per_step=args.cycles_per_step, temperature_of_editor=args.temperature, select=args.select, updates=args.updates)
             code = _read(args.seed_file) if args.seed_file else seed_for(args.style, random.Random(args.seed))
             if args.editor == "rule":
                 proposer = RuleProposer(args.seed)
@@ -171,9 +173,17 @@ def main(argv: list[str] | None = None) -> int:
             session = Session(engine, proposer, cfg, run_dir, code=code, style=args.style, key=args.key, **judges)
 
             def show(rec):
-                tag = f"{rec['op']}: {rec['note']}  score {rec['score']['total']:.2f}" if rec["accepted"] else "no change"
-                if rec["accepted"] and rec["moved"]["step"] is not None:
-                    tag += f"  moved {rec['moved']['step']:.3f}, {rec['moved']['from_opening']:.3f} from the opening"
+                gate = rec["gate"]
+                if rec["accepted"]:
+                    tag = f"{rec['op']}: {rec['note']}  score {rec['score']['total']:.2f}"
+                    if rec["moved"]["step"] is not None:
+                        tag += f"  moved {rec['moved']['step']:.3f}, {rec['moved']['from_opening']:.3f} from the opening"
+                    if gate["forced"]:  # a change was owed (--updates) and no candidate was as good as what plays
+                        tag += f"  owed: the best candidate was {gate['best_gain']:+.3f} against what plays, {gate['floor']:+.3f} passes"
+                elif gate["best_gain"] is None:
+                    tag = "no change: no candidate to compare with what plays"
+                else:  # expected, not a fault: the edit must not be worse than staying put (docs/design.md)
+                    tag = f"no change: the best candidate is {gate['best_gain']:+.3f} against what plays, {gate['floor']:+.3f} passes"
                 print(f"[{rec['step']:4d}] {rec['hint']:6s} energy {rec['energy']:.2f}->{rec['target_energy']:.2f}  heard {rec['valid']}/{rec['proposals']}  {rec['ms']:5d} ms  {tag}", flush=True)
 
             try:

@@ -321,12 +321,21 @@ class InfillProposer:
 
     @staticmethod
     def _splice(hole: tuple[str, str, str, str], fill: str) -> tuple[str, tuple] | None:
-        """The program with a fill in its hole, or None for a fill that is empty or puts back what was there."""
+        """The program with a fill in its hole, or None for a fill that gives nothing: an empty
+        one, one that puts back what was there, or a layer that is a copy of another layer of the
+        program. A copy adds no part, only level, and it is a trap: asked to rewrite a layer whose
+        twin is in sight, the model writes the twin again (a session at change 1 stood still on
+        three equal bass layers for that reason)."""
         prefix, suffix, kind, old = hole
         if not fill.strip() or fill.strip() == old.strip() or (kind != "layer" and fill == old):
             return None
-        if kind == "layer" and not fill.endswith("\n"):
-            fill += "\n"
+        if kind == "layer":
+            if not fill.endswith("\n"):
+                fill += "\n"
+            # A statement stands in for the hole: the role comment before it would else be read as
+            # the end of the layer above, which then compares equal to nothing.
+            if set(B.bodies(fill)) & set(B.bodies(prefix + "$: _\n" + suffix)):
+                return None
         return prefix + fill + suffix, (prefix, fill, suffix, kind)
 
     def _window(self, code: str, w: tuple, n: int, tags: dict | None) -> list[tuple[str, tuple | None]]:
@@ -363,17 +372,32 @@ class InfillProposer:
         """Carry out a plan of windows for `n` candidates. The first window the model fills is one
         call for all of them, with one context. From then on every candidate has its own program:
         each later window is filled for all of them together where the model can, else one by one.
-        A candidate that loses a window is dropped."""
-        rows, fanned = [(code, [])], False
+        A window that gives a candidate nothing (`_splice`, or a layer that is gone) is passed
+        over: the candidate goes on with its other windows, and is dropped only when none of them
+        changed the program. Dropping it for one such window left a step of four or five windows
+        without any candidate as soon as one layer could not be rewritten."""
+        rows, fanned = [(code, [], [])], False  # the program, its holes, the windows that took
         for w in plan:
             if fanned or w[0] == "drop":
-                got = self._window_each([c for c, _ in rows], w, tags)
-                rows = [(g[0], holes + ([g[1]] if g[1] else [])) for (_, holes), g in zip(rows, got) if g]
+                got = self._window_each([c for c, _, _ in rows], w, tags)
+                rows = [(g[0], holes + ([g[1]] if g[1] else []), took + [w]) if g else (c, holes, took) for (c, holes, took), g in zip(rows, got)]
             else:
-                rows = [(c2, holes + ([h] if h else [])) for c, holes in rows for c2, h in self._window(c, w, n, tags)[:n]]
+                ((c, holes, took),) = rows  # one program until the model's first fills
+                got = self._window(c, w, n, tags)[:n]
+                rows = [(c2, holes + ([h] if h else []), took + [w]) for c2, h in got] + [(c, holes, took)] * (n - len(got))
                 fanned = True
-        for c, holes in rows:
-            self._emit(c, holes, plan, where, out)
+        for c, holes, took in rows:
+            if took:
+                self._emit(c, holes, took, where if len(took) == len(plan) else self._landed(took), out)
+
+    def _landed(self, took: list[tuple]) -> str:
+        """Where a step landed that lost some of its windows."""
+        if len(took) > 1:
+            return "several"
+        w = took[0]
+        if w[0] in ("add", "drop"):
+            return "new" if w[0] == "add" else "drop"
+        return "stay" if B.fold(B.split(w[1])[0].body) in self.last else "move"
 
     def _run_all(self, code: str, plans: list[tuple[list[tuple], int, str]], tags: dict | None, out: dict[str, Proposal]) -> None:
         """Several plans (windows, candidates, where) at once. A model that fills rows with
@@ -384,35 +408,37 @@ class InfillProposer:
             for plan, n, where in plans:
                 self._run(code, plan, n, tags, where, out)
             return
-        rows = [{"plan": k, "code": code, "holes": []} for k, (_, n, _) in enumerate(plans) for _ in range(n)]
+        rows = [{"plan": k, "code": code, "holes": [], "took": []} for k, (_, n, _) in enumerate(plans) for _ in range(n)]
         for at in range(max(len(plan) for plan, _, _ in plans)):
             jobs, owners = [], []
             for row in rows:
                 plan = plans[row["plan"]][0]
-                if row["code"] is None or at >= len(plan):
+                if at >= len(plan):
                     continue
                 w = plan[at]
                 if w[0] == "drop":
                     got = self._window(row["code"], w, 1, tags)
-                    row["code"] = got[0][0] if got else None
+                    if got:
+                        row["code"] = got[0][0]
+                        row["took"].append(w)
                     continue
                 hole = self._hole(row["code"], w)
                 if hole is None or hole[2] != "layer":  # the small holes have lengths of their own and are single windows
-                    row["code"] = None
                     continue
                 again = w[0] == "remask"
                 jobs.append({"prefix": self._head(tags, "grow" if w[0] == "add" else "vary") + hole[0], "suffix": hole[1],
                              "old": hole[3] if again else None, "strength": w[2] if again else None})
-                owners.append((row, hole))
-            for (row, hole), f in zip(owners, fill(jobs, "layer") if jobs else []):
+                owners.append((row, hole, w))
+            for (row, hole, w), f in zip(owners, fill(jobs, "layer") if jobs else []):
                 got = self._splice(hole, f)
-                row["code"] = got[0] if got else None  # a candidate that loses a window is dropped
-                if got:
+                if got:  # a window that gave nothing is passed over, as in `_run`
+                    row["code"] = got[0]
                     row["holes"].append(got[1])
+                    row["took"].append(w)
         for row in rows:
-            if row["code"]:
+            if row["took"]:
                 plan, _, where = plans[row["plan"]]
-                self._emit(row["code"], row["holes"], plan, where, out)
+                self._emit(row["code"], row["holes"], row["took"], where if len(row["took"]) == len(plan) else self._landed(row["took"]), out)
 
     def _emit(self, code: str, holes: list[tuple], plan: list[tuple], where: str, out: dict[str, Proposal]) -> None:
         names = {"add": "add", "drop": "drop", "remask": "vary", "rewrite": "rewrite", "number": "new number in", "string": "new pattern in", "chain": "new sound chain in"}
