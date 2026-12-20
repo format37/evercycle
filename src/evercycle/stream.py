@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import sys
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -109,7 +110,7 @@ class Stream:
         self.code, self.cps = code, cps or self.cps
         self.engine.push(code, quantize=0, note=note)
         (self.out / "state-00.js").write_text(code)
-        self._record(step=0, accepted=True, note=note, code=code, direction=asdict(d))
+        self._record(step=0, accepted=True, note=note, code=code, key=self.key, direction=asdict(d))
         self.say(f"   0  opening: {note}")
 
     def _request(self, d: Direction) -> str:
@@ -154,11 +155,31 @@ class Stream:
         self._record(**rec, accepted=True, code=code)
         return {**rec, "accepted": True}
 
-    def run(self, code: str | None = None, steps: int | None = None) -> None:
-        self.open(code)
-        n, misses = 0, 0
+    def resume(self) -> int:
+        """The session logged in `out` picks up where it stopped: its last version plays at once,
+        the writer is told the edits made so far, and the log and the state files go on."""
+        recs = read_log(self.out)
+        kept = [r for r in recs if r.get("accepted")]
+        if not kept:
+            raise ValueError(f"nothing to resume in {self.out}")
+        self.code = kept[-1]["code"]
+        self.notes = [r["note"] for r in kept if r.get("step")]
+        self.key = self.key or next((r["key"] for r in recs if r.get("key")), None)
+        failed, cps = checked(self.engine, self.code)
+        if failed:
+            raise ValueError(f"the last version does not play: {'; '.join(failed)}")
+        self.cps = cps or self.cps
+        self.engine.push(self.code, quantize=0, note="resumed")
+        self.say(f"   resumed after {len(self.notes)} edits: {self.notes[-1] if self.notes else 'the opening'}")
+        return max(r.get("step", 0) for r in recs)
+
+    def run(self, code: str | None = None, steps: int | None = None, resume: bool = False) -> None:
+        n, misses = (self.resume(), 0) if resume else (0, 0)
+        if not resume:
+            self.open(code)
+        last = n + steps if steps is not None else None
         try:
-            while steps is None or n < steps:
+            while last is None or n < last:
                 started = time.monotonic()
                 n += 1
                 d = self.direction()
@@ -189,19 +210,47 @@ class Stream:
             self.log.close()
 
 
+def read_log(path: Path) -> list[dict[str, Any]]:
+    """The records of a session: a run folder or its steps.jsonl."""
+    f = path / "steps.jsonl" if path.is_dir() else path
+    return [json.loads(line) for line in f.read_text().splitlines() if line.strip()]
+
+
+def replay(engine: EngineClient, path: Path, start: int = 0, speed: float = 1.0, bars: int | None = None,
+           say: Callable[[str], None] = print, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Play a logged session again as it was played: every kept version, in order, at the times
+    it came in (`speed` 2 twice as fast), or one every `bars` bars. No call is made."""
+    kept = [r for r in read_log(path) if r.get("accepted")]
+    if not kept:
+        raise ValueError(f"no version in {path}")
+    kept = kept[start:]
+    cps = checked(engine, kept[0]["code"])[1] or 0.5
+    for i, r in enumerate(kept):
+        if i:
+            wait = bars / cps if bars else (r["t"] - kept[i - 1]["t"]) / max(speed, 1e-3)
+            sleep(max(0.0, wait))
+        engine.push(r["code"], quantize=0 if i == 0 else 4, note=r.get("note"))
+        say(f"  {start + i:3d}/{start + len(kept) - 1}  {r.get('note') or ''}")
+        cps = checked(engine, r["code"])[1] or cps
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="evercycle.stream", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--style", default="techno")
+    ap.add_argument("--style", help="techno when left out (with --resume: the session's)")
     ap.add_argument("--mood")
     ap.add_argument("--key", help="e.g. C:minor (the writer chooses when left out)")
     ap.add_argument("--bpm", type=float)
     ap.add_argument("--instruction")
     ap.add_argument("--energy", type=float)
-    ap.add_argument("--change", type=float, default=0.5, help="how large one edit is: 0 one number, 0.5 one layer, 1 half of the layers")
-    ap.add_argument("--updates", type=float, default=1.0, help="the share of ticks that end in an edit, 0 to 1 (the player's Updates control overrides it once touched)")
+    ap.add_argument("--change", type=float, help="how large one edit is: 0 one number, 0.5 one layer, 1 half of the layers")
+    ap.add_argument("--updates", type=float, help="1 when left out: the share of ticks that end in an edit, 0 to 1 (the player's Updates control overrides it once touched)")
     ap.add_argument("--bars", type=int, default=8, help="bars in a tick")
     ap.add_argument("--steps", type=int, help="ticks to run (until Ctrl-C when left out)")
     ap.add_argument("--seed-file", help="start from this program instead of asking for one")
+    ap.add_argument("--resume", type=Path, help="go on with a logged session (its folder under runs/stream/): its last version, its edits so far, its log")
+    ap.add_argument("--replay", type=Path, help="play a logged session again (its folder or steps.jsonl), as it was played; no call is made")
+    ap.add_argument("--from", dest="start", type=int, default=0, help="replay: start at this version (0 the opening)")
+    ap.add_argument("--speed", type=float, default=1.0, help="replay: 2 plays it twice as fast")
     ap.add_argument("--no-live", action="store_true", help="do not read the player's controls")
     ap.add_argument("--effort", default="low", choices=list(J.OUTPUT_CAP), help="reasoning effort of the writer")
     ap.add_argument("--name", help="folder under runs/stream/ (the time when left out)")
@@ -212,9 +261,21 @@ def main(argv: list[str] | None = None) -> int:
 
     ledger = J.Ledger(budget=a.budget)
     writer = J.Judge(effort=a.effort, ledger=ledger)
-    d = Direction(style=a.style, mood=a.mood, instruction=a.instruction, energy=a.energy, change=a.change,
-                  updates=None if a.updates is None else min(max(a.updates, 0.0), 1.0))
+    given = {k: v for k, v in dict(style=a.style, mood=a.mood, instruction=a.instruction, energy=a.energy, change=a.change, updates=a.updates).items() if v is not None}
+    # A resumed session keeps the direction it was last played with; what the command line names replaces it.
+    was = (read_log(a.resume)[-1].get("direction") or {}) if a.resume else {}
+    d = Direction(**{"style": "techno", "change": 0.5, "updates": 1.0, **{k: v for k, v in was.items() if k in Direction.__dataclass_fields__}, **given})
+    d.updates = min(max(d.updates if d.updates is not None else 1.0, 0.0), 1.0)
     with EngineProcess(port=a.port, pages=2, timeout_s=120) as engine:
+        if a.replay:
+            print(f"open http://127.0.0.1:{a.port}/player.html and press Start audio; Ctrl-C stops")
+            try:
+                replay(engine, a.replay, a.start, a.speed, a.bars if "--bars" in (argv or sys.argv) else None)
+                print("the last version plays on; Ctrl-C stops")
+                while True:
+                    time.sleep(3600)
+            except KeyboardInterrupt:
+                return 0
         if a.dry_run:
             bpm = a.bpm or 130.0
             tick = a.bars * 4 * 60 / bpm
@@ -222,11 +283,13 @@ def main(argv: list[str] | None = None) -> int:
                   f"(a repair one more call). At updates {d.updates:g}: about {EDIT_USD * (d.updates or 0) * 3600 / tick:.2f} USD an hour, "
                   f"plus about 0.02 for the opening. {ledger.standing()}")
             return 0
-        out = RUNS / (a.name or time.strftime("%Y%m%d-%H%M%S"))
+        out = a.resume or RUNS / (a.name or time.strftime("%Y%m%d-%H%M%S"))
         print(f"open http://127.0.0.1:{a.port}/player.html, press Start audio and use the controls; Ctrl-C stops. Log: {out}")
+        if a.resume and not a.no_live:  # the player's sliders show the direction the session goes on with
+            engine.control(**{k: v for k, v in asdict(d).items() if k in ("style", "instruction", "energy", "change", "updates")})
         s = Stream(engine, writer, out, d, live=not a.no_live, bars=a.bars, key=a.key, bpm=a.bpm)
         try:
-            s.run(Path(a.seed_file).read_text() if a.seed_file else None, a.steps)
+            s.run(Path(a.seed_file).read_text() if a.seed_file else None, a.steps, resume=a.resume is not None)
         finally:
             print(f"{len(s.notes)} edits, {s.usd:.2f} USD; {ledger.standing()}")
     return 0

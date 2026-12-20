@@ -79,6 +79,9 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
 - Astra without listening: `python -m evercycle.stream --style techno` (player at
   `http://127.0.0.1:8770/player.html`; a tick is `--bars 8`, Updates the share of ticks that edit,
   `--updates` until the control is touched; `--dry-run` says what an hour costs; Ctrl-C stops).
+  Every version is kept in `runs/stream/<time>/` (`state-NN.js`, `final.js`, `steps.jsonl`):
+  `--replay DIR` plays a session again as it was played, without calls (`--from N`, `--speed 2`,
+  `--bars 8`); `--resume DIR` goes on with it, with its direction, its edits so far and its log.
 - LLM judge: `python -m evercycle.judge rate CLIP... | compare A B | steps AUDITION_DIR | runs RUN... | usage`
   (a clip is `file.wav` or `file.wav@START-END` in seconds; `--style`, `--effort`, `--no-swap`;
   `runs` renders pairs from the logs of either loop: `--pairs steps|span|both|versus`, `--every N`).

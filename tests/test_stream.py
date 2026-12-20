@@ -52,3 +52,38 @@ def test_checked_names_what_the_engine_rejects():
     assert "eval" in S.checked(engine, OPENING + "$: s('bd').nope()")[0][0]
     assert "unknown sounds: zzz" in S.checked(engine, OPENING.replace("hh*8", "zzz"))[0]
     assert "characters" in S.checked(engine, "x" * 4000)[0][0]
+
+
+def run_session(tmp_path, steps=3):
+    engine, post = FakeEngine(), Writer()
+    writer = J.Judge(key="test", ledger=J.Ledger(tmp_path / "usage.jsonl", 5.0), post=post)
+    s = S.Stream(engine, writer, tmp_path / "run", Direction(style="ambient", instruction="rain", updates=1.0), say=lambda line: None, sleep=lambda x: None)
+    s.run(steps=steps)
+    return s, post
+
+
+def test_replay_plays_every_kept_version_again_without_a_call(tmp_path):
+    s, post = run_session(tmp_path)  # the second edit fails and is repaired: three kept edits and the opening
+    calls = len(post.bodies)
+    engine, slept = FakeEngine(), []
+    S.replay(engine, tmp_path / "run" / "steps.jsonl", say=lambda line: None, sleep=slept.append)
+    assert [c for c, _, _ in engine.pushed] == [r["code"] for r in S.read_log(tmp_path / "run") if r["accepted"]]
+    assert [q for _, q, _ in engine.pushed] == [0, 4, 4, 4] and len(slept) == 3 and len(post.bodies) == calls
+    engine = FakeEngine()
+    S.replay(engine, tmp_path / "run", start=2, bars=8, say=lambda line: None, sleep=slept.append)
+    assert len(engine.pushed) == 2 and slept[-1] == 16 and engine.pushed[-1][0] == s.code
+
+
+def test_resume_goes_on_from_the_last_version_with_the_edits_so_far(tmp_path):
+    s, _ = run_session(tmp_path, steps=2)
+    engine, post = FakeEngine(), Writer()
+    post.n = 10
+    writer = J.Judge(key="test", ledger=J.Ledger(tmp_path / "usage2.jsonl", 5.0), post=post)
+    r = S.Stream(engine, writer, tmp_path / "run", Direction(style="ambient"), say=lambda line: None, sleep=lambda x: None)
+    r.run(steps=1, resume=True)
+    assert [b["text"]["format"]["name"] for b in post.bodies] == ["edits"], "no new opening"
+    assert engine.pushed[0] == (s.code, 0, "resumed") and "tone(411)" in r.code
+    ask = post.bodies[0]["input"][-1]["content"][0]["text"]
+    assert "bass 1" in ask and "Key: C:minor" in ask
+    recs = S.read_log(tmp_path / "run")
+    assert [x["step"] for x in recs] == [0, 1, 2, 3] and (tmp_path / "run" / "state-03.js").read_text() == r.code
