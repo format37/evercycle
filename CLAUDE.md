@@ -20,6 +20,8 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
     (docs/kickoff.md, decision 10). Needs `OPENAI_KEY` in `.env` and pyloudnorm.
   - Astra loop (the same paid API): `evolve.py`, Astra writes a program, writes four edits of it,
     hears them rendered and the best is kept; repeat. Its examples and logs are in `runs/evolve/`.
+  - `stream.py`, the same API without listening: one edit a tick, checked by the engine (no render) and
+    pushed to the players at once, as often as Updates says. Logs in `runs/stream/`.
   - GPU: `models/` (one adapter per model: `diffcoder.py`, `mdm.py`, `dreamon.py`, `fim5m.py`),
     `train_bd.py` (Stable-DiffCoder LoRA), `train.py` (open-dcoder), `critics.py`, `bakeoff.py`,
     `evalrun.py`.
@@ -74,6 +76,9 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
 - Sample packs: the engine loads the packs of `engine/src/packs.mjs` marked `default` on top of the
   strudel.cc palette; `EC_PUBLIC_PACKS=none|all|id,id` chooses others. A pack only adds names.
   `GET /sounds` lists everything playable. Live controls: `POST /live/control`, read in `/live/state`.
+- Astra without listening: `python -m evercycle.stream --style techno` (player at
+  `http://127.0.0.1:8770/player.html`; a tick is `--bars 8`, Updates the share of ticks that edit,
+  `--updates` until the control is touched; `--dry-run` says what an hour costs; Ctrl-C stops).
 - LLM judge: `python -m evercycle.judge rate CLIP... | compare A B | steps AUDITION_DIR | runs RUN... | usage`
   (a clip is `file.wav` or `file.wav@START-END` in seconds; `--style`, `--effort`, `--no-swap`;
   `runs` renders pairs from the logs of either loop: `--pairs steps|span|both|versus`, `--every N`).

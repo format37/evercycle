@@ -328,6 +328,17 @@ def test_elitist_keeps_the_playing_version(tmp_path):
     assert summary["states"][0]["said"]["advice"] == "give the bass an envelope"
 
 
+def test_updates_owe_a_change_every_other_step(tmp_path):
+    engine = FakeEngine()
+    engine.live = {"updates": 0.5}  # read from the player: every second step must end in a change
+    ev = evolution(tmp_path, FakeAstra(verdict="worse"), engine=engine, cfg=E.Config(iterations=4, seed=1), live=True)
+    ev.run()
+    recs = steps(ev)[1:]
+    assert [r["accepted"] for r in recs] == [False, True, False, True] and all(r["updates"] == 0.5 for r in recs)
+    engine.live = {"updates": 0}
+    assert E.Direction().updated(engine.live).updates == 0.0 and E.Direction().updated({"updates": 7}).updates == 1.0
+
+
 def test_budget_stops_the_example_and_keeps_what_exists(tmp_path):
     ev = evolution(tmp_path, FakeAstra(), budget=0.16)  # the opening fits; what is left cannot cover the most the next call may cost
     summary = ev.run()

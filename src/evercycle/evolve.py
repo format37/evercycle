@@ -25,7 +25,10 @@ One step:
    loudness, without their code or notes. It scores each on several measures and says how each
    compares with the playing version.
 4. The measures are weighted into one number (`--weights`) and the best candidate is kept: the
-   best of those the listener called better than the playing version, when there are any.
+   best of those the listener called better than the playing version, when there are any, else of
+   those it called the same. One it called worse is kept only when a change is owed: `--updates`
+   (the Updates control of the player) is the least share of steps that end in a change, 1 when
+   left out.
 
 The direction is the style, an energy target, how large an edit may be, and a free instruction.
 It can change at every step: from a script (`--script`, a brief's "script") or live from the
@@ -310,6 +313,7 @@ class Direction:
     instruction: str | None = None  # free text from the listener, above everything else
     energy: float | None = None  # target, 0 sparse and quiet .. 1 dense, loud and bright
     change: float = 0.5  # how large one edit is, 0 one number .. 0.5 one layer .. 1 half of the layers
+    updates: float | None = None  # the least share of steps that end in a change (as in jam); None: 1, or 0 with --elitist
 
     def updated(self, controls: dict[str, Any] | None) -> "Direction":
         """With controls from a script or from the player page laid over it. Unknown names and
@@ -322,6 +326,8 @@ class Direction:
                 d.energy = None if v is None else float(min(max(v, 0.0), 1.0))
             elif k == "change" and isinstance(v, (int, float)):
                 d.change = float(min(max(v, 0.0), 1.0))
+            elif k == "updates" and isinstance(v, (int, float)) and not isinstance(v, bool):
+                d.updates = float(min(max(v, 0.0), 1.0))
         return d
 
     @property
@@ -496,6 +502,7 @@ class Evolution:
         self.pool = ThreadPoolExecutor(max(1, cfg.candidates))
         self.states: list[dict[str, Any]] = []  # code, note, heard, what the listener said of it
         self.kept: list[str] = []  # notes of the edits that were kept, in order
+        self.credit = 0.0  # every step adds `updates`, a kept edit spends 1; with 1 saved up a step is due a change (as in jam)
         self.last: dict[str, Any] | None = None  # the step before: what was tried and what came of it
         self.usd = 0.0
         self.calls: list[dict[str, Any]] = []
@@ -657,6 +664,10 @@ class Evolution:
         rec: dict[str, Any] = {"step": step, "t": time.time(), "direction": asdict(d), "tags": self._tags(parent), "prev_code": parent.code,
                                "proposals": len(cands), "valid": len(valid)}
         answer, winner = None, None
+        updates = d.updates if d.updates is not None else (0.0 if cfg.elitist else 1.0)
+        self.credit = min(self.credit + updates, 1.0 + updates)
+        due = self.credit >= 1.0 - 1e-9  # a change is owed: the best candidate is kept even when it is judged worse
+        rec.update(updates=updates, due=due)
         if valid:
             order = list(range(len(valid)))
             self.rng.shuffle(order)  # the listener must not learn anything from the position
@@ -679,10 +690,12 @@ class Evolution:
             # The weighted measures choose, among the candidates the listener called better when
             # there are any: one it called the same is a step nobody asked for (docs/kickoff.md,
             # step 0). The listener's own ranking settles a tie.
-            better = [c for c in valid if c["astra"]["vs_now"] == "better"] or valid
-            winner = max(better, key=lambda c: (c["astra_score"], -rank.get(c["label"], len(valid)), c["label"] == answer["best"]))
-            if cfg.elitist and winner["astra"]["vs_now"] == "worse":
-                winner = None
+            # Without a change owed (Direction.updates), only a candidate it called better, or
+            # failing that one it called the same, is kept: never one it called worse.
+            verdict = lambda *v: [c for c in valid if c["astra"]["vs_now"] in v]
+            pool = verdict("better") or verdict("same") or (valid if due else [])
+            if pool:
+                winner = max(pool, key=lambda c: (c["astra_score"], -rank.get(c["label"], len(valid)), c["label"] == answer["best"]))
             # What it says of "now" is the fuller description: the parts, and the faults it hears.
             now["said"] = {**(now.get("said") or {}), **{k: v for k, v in answer["now"].items() if not isinstance(v, int)},
                            **({} if now.get("said") else {"advice": None})}
@@ -720,6 +733,7 @@ class Evolution:
         rec.update(judge=answer, weights=cfg.weights, accepted=winner is not None, code=winner["code"] if winner else parent.code,
                    note=winner["note"] if winner else None, usd=round(self.usd - spent, 6), seconds=round(time.monotonic() - t0, 1))
         if winner:
+            self.credit = max(0.0, self.credit - 1.0)
             said = {"heard": winner["astra"]["heard"], "advice": answer["advice"], "vs_before": winner["astra"]["vs_now"],
                     **{k: v for k, v in winner["astra"].items() if isinstance(v, int)}}
             self._keep(winner["h"], winner["note"], said)
@@ -755,7 +769,9 @@ class Evolution:
                     continue
                 best = next((c for c in rec["candidates"] if c["chosen"]), None)
                 self.say(f"  {step:2d}  heard {rec['valid']}/{rec['proposals']}  "
-                         + (f"kept: {best['note']}  [{best['astra']['vs_now']}, overall {best['astra']['overall']}]" if best else "nothing kept")
+                         + (f"kept: {best['note']}  [{best['astra']['vs_now']}, overall {best['astra']['overall']}]" if best
+                            else "no change: every candidate was judged worse than what plays" if rec["valid"] else "nothing kept")
+                         + f"  (updates {rec['updates']:.2f})"
                          + f"  {rec['usd']:.3f} USD")
         except J.BudgetError as err:
             stopped = str(err)
@@ -943,7 +959,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cycles", type=int, default=8, help="length of each clip the listener hears")
     ap.add_argument("--max-layers", type=int, default=6)
     ap.add_argument("--weights", help="how much each measure counts in the choice, e.g. overall=2,follows=3,mix=0 (measures: " + ", ".join(WEIGHTS) + ")")
-    ap.add_argument("--elitist", action="store_true", help="keep the playing version when the best candidate is judged worse than it")
+    ap.add_argument("--elitist", action="store_true", help="keep the playing version when the best candidate is judged worse than it (the same as --updates 0)")
+    ap.add_argument("--updates", type=float, help="run: the least share of steps that end in a change, 0 to 1 (1 when left out; --live reads it from the player): "
+                    "a step that is not due one keeps a candidate only when it is not judged worse than what plays")
     ap.add_argument("--writer-effort", default="low", choices=list(J.OUTPUT_CAP))
     ap.add_argument("--judge-effort", default="low", choices=list(J.OUTPUT_CAP))
     ap.add_argument("--seed", type=int, help="seed of the order in which candidates are played")
@@ -995,7 +1013,8 @@ def main(argv: list[str] | None = None) -> int:
             i, b = item
             slug = re.sub(r"[^a-z0-9]+", "-", canonical_style(b.get("style")) or "set").strip("-")
             out = root / f"{i + 1:02d}-{slug}"
-            d = Direction(style=b.get("style"), mood=b.get("mood"), instruction=b.get("instruction"), energy=b.get("energy"), change=b.get("change", args.change))
+            d = Direction(style=b.get("style"), mood=b.get("mood"), instruction=b.get("instruction"), energy=b.get("energy"), change=b.get("change", args.change),
+                          updates=b.get("updates", args.updates))
             lines: list[str] = []
             mine = replace(cfg, seed=None if cfg.seed is None else cfg.seed + i)  # another order of play in each example
             ev = Evolution(engine, writer, listener, out, d, mine, script=b.get("script"), live=args.live and len(briefs) == 1, key=b.get("key"),
