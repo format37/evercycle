@@ -1,0 +1,36 @@
+[project]
+name = "evercycle"
+version = "0.1.0"
+description = "Endless electronic music from a diffusion language model that keeps editing live-coded pattern code"
+requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+dependencies = ["numpy>=1.26"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# evercycle.judge (GPT-6.3 Astra over HTTP): only the loudness meter is needed besides numpy.
+judge = ["pyloudnorm==0.2.0"]
+# Versions as installed and run on 20 Dec 2026 (RTX 4090, CUDA 13.2 wheels).
+# transformers is pinned: Stable-DiffCoder's remote code asks for 5.3.x, and the stock-class loading
+# of the other diffusion checkpoints (evercycle.models.mdm) relies on its attention-mask handling.
+gpu = [
+  "torch==2.16.0", "transformers==5.3.0", "accelerate==1.16.0", "peft==0.22.0", "bitsandbytes==0.51.0",
+  "huggingface_hub", "safetensors", "pyloudnorm==0.2.0", "torchaudio==2.11.1", "requests",
+]
+# audiobox_aesthetics 0.0.4 is installed separately with --no-deps: its declared dependencies
+# (submitit, an unpinned torchaudio) are not needed for inference:
+#   uv pip install --python .venv/bin/python --no-deps audiobox_aesthetics==0.0.4
+# laion-clap is not used: CLAP runs through transformers (ClapModel), which avoids its numpy 1.26 pin.
+
+[project.scripts]
+evercycle = "evercycle.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/evercycle"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

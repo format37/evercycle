@@ -1,0 +1,130 @@
+{
+ "source": "487 Strudel-Synth programs, 4 cycles at 22050 Hz",
+ "bands": {
+  "events_per_second": [
+   4.3825,
+   38.115,
+   10.0
+  ],
+  "voices": [
+   2,
+   9.0,
+   4
+  ],
+  "polyphony_max": [
+   1,
+   17.0,
+   8
+  ],
+  "grid_fit": [
+   0.94,
+   1.0,
+   0.4
+  ],
+  "onset_entropy": [
+   0.4,
+   0.96,
+   0.3
+  ],
+  "in_scale": [
+   0.85,
+   1.0,
+   0.35
+  ],
+  "rms_db": [
+   -23.8,
+   -9.5,
+   8.0
+  ],
+  "crest_db": [
+   9.5,
+   19.6,
+   4.0
+  ],
+  "top_band_share": [
+   0.0,
+   0.94,
+   0.09
+  ],
+  "dc": [
+   0.0,
+   0.024,
+   0.05
+  ],
+  "clip_frac": [
+   0.0,
+   0.0009,
+   0.0226
+  ],
+  "level_jump_db": [
+   0.0,
+   3.5,
+   4.0
+  ],
+  "energy_level_db": [
+   -23.8,
+   -9.5
+  ],
+  "energy_centroid_hz": [
+   146,
+   1166
+  ],
+  "edit_distance_learned": [
+   0.00709,
+   0.15812,
+   0.1633
+  ],
+  "novelty_learned": [
+   0.01517,
+   1.0,
+   0.01517
+  ],
+  "edit_distance": [
+   0.00057,
+   0.13177,
+   0.2056
+  ],
+  "novelty": [
+   0.00238,
+   1.0,
+   0.00238
+  ]
+ },
+ "gates": {
+  "max_clip_frac": 0.0235,
+  "max_silence_frac": 0.5,
+  "min_rms_db": -45.0
+ },
+ "critics": {
+  "clap": {
+   "lo": 0.1869,
+   "hi": 0.46867,
+   "styles": {
+    "techno": [
+     0.0953,
+     0.25482
+    ],
+    "electro": [
+     0.3029,
+     0.48549
+    ],
+    "drum and bass": [
+     0.2083,
+     0.4307
+    ],
+    "kraftwerk": [
+     0.3308,
+     0.49671
+    ],
+    "hard industrial techno": [
+     -0.0045,
+     0.24908
+    ]
+   }
+  },
+  "aesthetics": {
+   "lo": 5.62,
+   "hi": 7.72
+  }
+ }
+}
