@@ -1,7 +1,7 @@
 # evercycle
 
 Endless electronic music: a diffusion language model keeps editing a live Strudel program.
-Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture and the reward,
+`docs/quickstart.md` lists every command. Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture and the reward,
 `docs/research.md` for sources.
 
 ## Layout
@@ -22,6 +22,8 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
     hears them rendered and the best is kept; repeat. Its examples and logs are in `runs/evolve/`.
   - `stream.py`, the same API without listening: one edit a tick, checked by the engine (no render) and
     pushed to the players at once, as often as Updates says. Logs in `runs/stream/`.
+  - `ollama.py`, a model served by Ollama on this machine as the writer of `stream` in Astra's place
+    (free): the same `ask` as `judge.Judge`, text only, never a listener.
   - GPU: `models/` (one adapter per model: `diffcoder.py`, `mdm.py`, `dreamon.py`, `fim5m.py`),
     `train_bd.py` (Stable-DiffCoder LoRA), `train.py` (open-dcoder), `critics.py`, `bakeoff.py`,
     `evalrun.py`.
@@ -79,9 +81,21 @@ Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture a
 - Astra without listening: `python -m evercycle.stream --style techno` (player at
   `http://127.0.0.1:8770/player.html`; a tick is `--bars 8`, Updates the share of ticks that edit,
   `--updates` until the control is touched; `--dry-run` says what an hour costs; Ctrl-C stops).
+  A program holds 6 layers and 3,500 characters (`GOAL_CHARS`, `MAX_LAYERS`; 4,000 is refused):
+  each request says how full it is, and an edit that is too large is asked for again as an edit,
+  never sent to the whole-program repair, which shortens by rewriting layers the edit did not name.
   Every version is kept in `runs/stream/<time>/` (`state-NN.js`, `final.js`, `steps.jsonl`):
   `--replay DIR` plays a session again as it was played, without calls (`--from N`, `--speed 2`,
-  `--bars 8`); `--resume DIR` goes on with it, with its direction, its edits so far and its log.
+  `--bars 8`); `--resume DIR` goes on with it, with its direction, its edits so far and its log
+  (`--from N`: from version N, in a new folder). `python -m evercycle.cylinder RUN` writes the
+  session as one Strudel program for strudel.cc (`arrange` of every version from its own cycle;
+  `--from`, `--to`, `--bars`, `--wav` renders it).
+- The same with a local model, free: `stream --writer ollama:orcarouter/Qwen4-35B-A3B-abliterated`
+  (any model of `ollama list`). `--effort none|low|...` is its thinking level (low: an edit in 7 to
+  16 s; none: 1 to 2 s, more rejected edits). `--ctx` is its context, 16,384 when left out: a
+  request is about 5,000 tokens, and more context moves the model off the GPU (measurements in
+  `ollama.py`). Every step is logged with its `writer`, and `--resume` goes on with that writer
+  unless `--writer` names another (`astra` is the paid one).
 - LLM judge: `python -m evercycle.judge rate CLIP... | compare A B | steps AUDITION_DIR | runs RUN... | usage`
   (a clip is `file.wav` or `file.wav@START-END` in seconds; `--style`, `--effort`, `--no-swap`;
   `runs` renders pairs from the logs of either loop: `--pairs steps|span|both|versus`, `--every N`).

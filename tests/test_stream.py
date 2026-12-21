@@ -51,7 +51,7 @@ def test_checked_names_what_the_engine_rejects():
     assert S.checked(engine, OPENING) == ([], 0.5)
     assert "eval" in S.checked(engine, OPENING + "$: s('bd').nope()")[0][0]
     assert "unknown sounds: zzz" in S.checked(engine, OPENING.replace("hh*8", "zzz"))[0]
-    assert "characters" in S.checked(engine, "x" * 4000)[0][0]
+    assert "characters" in S.checked(engine, "x" * 4500)[0][0] and S.MAX_CHARS == 4000
 
 
 def run_session(tmp_path, steps=3):
@@ -87,3 +87,59 @@ def test_resume_goes_on_from_the_last_version_with_the_edits_so_far(tmp_path):
     assert "bass 1" in ask and "Key: C:minor" in ask
     recs = S.read_log(tmp_path / "run")
     assert [x["step"] for x in recs] == [0, 1, 2, 3] and (tmp_path / "run" / "state-03.js").read_text() == r.code
+
+
+def test_branch_copies_a_session_up_to_a_version(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "RUNS", tmp_path / "runs")
+    s, _ = run_session(tmp_path, steps=3)
+    out = S.branch(tmp_path / "run", 1)
+    recs = S.read_log(out)
+    assert out.name == "run-from1" and [r["step"] for r in recs] == [0, 1] and recs[-1]["code"] == (out / "state-01.js").read_text()
+    assert sorted(p.name for p in out.glob("state-*.js")) == ["state-00.js", "state-01.js"] and len(S.read_log(tmp_path / "run")) == 4
+    assert S.branch(tmp_path / "run", 1).name.startswith("run-from1-")
+
+
+class Adder(Writer):
+    """Every edit adds a layer, as a writer left to itself does; `long` makes the first one too long."""
+
+    def __init__(self, long=False):
+        super().__init__()
+        self.long = long
+
+    def __call__(self, body, key, timeout):
+        status, res, headers = super().__call__(body, key, timeout)
+        if body["text"]["format"]["name"] == "edits":
+            code = f'// more {self.n}\n$: s("hh*8").tone({500 + self.n})' + ("// " + "x" * 4000 if self.long and self.n == 1 else "")
+            answer = {"edits": [{"note": f"add {self.n}", "changes": [{"layer": 99, "code": code}]}]}
+            res["output"][0]["content"][0]["text"] = json.dumps(answer)
+        return status, res, headers
+
+
+def stream_of(tmp_path, post, code):
+    engine = FakeEngine()
+    writer = J.Judge(key="test", ledger=J.Ledger(tmp_path / "usage.jsonl", 5.0), post=post)
+    s = S.Stream(engine, writer, tmp_path / "run", Direction(style="techno", updates=1.0), say=lambda line: None, sleep=lambda x: None)
+    s.run(code, steps=1)
+    return s, engine, [b["input"][-1]["content"][0]["text"] for b in post.bodies]
+
+
+def test_an_edit_that_makes_the_program_too_large_is_written_again_and_never_repaired(tmp_path):
+    s, engine, asks = stream_of(tmp_path / "a", post := Adder(long=True), OPENING)
+    assert [b["text"]["format"]["name"] for b in post.bodies] == ["edits", "edits"], "the whole program is not sent back to be shortened"
+    assert "characters in 3 layers; a program holds at most 3500 characters and 6 layers." in asks[0] and "was not played" not in asks[0]
+    assert 'You just wrote the edit "add 1" and it was not played: the program would be' in asks[1] and "more than 4000" in asks[1]
+    assert s.notes == ["add 2"] and "tone(502)" in engine.pushed[-1][0] and "xxxx" not in s.code
+
+    six = OPENING + "".join(f'// more {i}\n$: s("hh*8").tone({600 + i})\n' for i in range(3))
+    s, engine, asks = stream_of(tmp_path / "b", post := Adder(), six)
+    assert "It has every layer it may have" in asks[0] and "the program would have 7 layers, more than 6" in asks[1]
+    assert len(post.bodies) == 2 and s.notes == [] and len(engine.pushed) == 1, "a seventh layer twice: nothing changes, the music plays on"
+    assert "7 layers" in s.last_failure and S.read_log(tmp_path / "b" / "run")[-1]["accepted"] is False
+
+
+def test_a_session_that_is_over_the_limits_may_stay_as_large_while_it_is_told_to_shrink(tmp_path):
+    seven = OPENING + "".join(f'// more {i}\n$: s("hh*8").tone({600 + i})\n' for i in range(4))
+    assert "That is too much: this edit removes a layer" in S.room(seven) and "nearly full" in S.room("// x\n$: s(\"bd\")\n" + "//" + "y" * 3300)
+    assert S.too_large(seven, seven) == [] and "8 layers, more than 7" in S.too_large(seven + '// one more\n$: s("bd")\n', seven)[0]
+    s, engine, asks = stream_of(tmp_path, Writer(), seven)  # the edit rewrites layer 3: seven layers before and after
+    assert s.notes == ["bass 1"] and "tone(401)" in engine.pushed[-1][0]
