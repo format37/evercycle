@@ -2,6 +2,8 @@
 node_modules/
 engine/dist/
 .venv/
+.venv-unsloth/
+unsloth_compiled_cache/
 __pycache__/
 *.egg-info/
 .pytest_cache/

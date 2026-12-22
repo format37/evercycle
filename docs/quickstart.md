@@ -3,7 +3,7 @@
 Every command runs from the project folder with the project's Python, `.venv/bin/python` (a plain `python` is Anaconda's and has no `evercycle`). Commands that call
 Astra (the OpenAI API) cost money and need `OPENAI_KEY` in `.env`. Add `--dry-run` to see the cost
 first. `py -m evercycle.judge usage` shows what was spent. `stream` can also be written by a local
-model through Ollama, at no cost (below).
+model through Ollama, or by our fine-tuned one, at no cost (below).
 
 ## Setup (once)
 
@@ -51,6 +51,7 @@ original stays as it is.
 ```
 .venv/bin/python -m evercycle.stream --writer ollama:orcarouter/Qwen4-35B-A3B-abliterated --style techno
 .venv/bin/python -m evercycle.stream --writer ollama:orcarouter/Qwen4-35B-A3B-abliterated --style ambient --instruction "bladerunner rain" --effort none
+.venv/bin/python -m evercycle.stream --writer ollama:orcarouter/Qwen4-35B-A3B-abliterated --style techno --cards 3    # three function cards the guide leaves out, in every request
 .venv/bin/python -m evercycle.stream --writer ollama:orcarouter/Qwen4-35B-A3B-abliterated --dry-run    # is the model there, does a request fit
 .venv/bin/python -m evercycle.stream --resume runs/stream/NAME                                         # a session the local model wrote goes on with it
 .venv/bin/python -m evercycle.stream --resume runs/stream/20261221-013150 --from 16 --writer ollama:orcarouter/Qwen4-35B-A3B-abliterated   # an Astra session from version 16, locally, in a new folder
@@ -78,6 +79,56 @@ original stays as it is.
   `--ctx 32768`. The model stays in GPU memory for 10 minutes after the last call; `ollama stop
   orcarouter/Qwen4-35B-A3B-abliterated` frees it at once, for a GPU job.
 - Nothing hears what is played here either, and Qwen has not been compared with Astra by ear.
+
+## The same with the fine-tuned model (`stream --writer llamacpp`, free)
+
+`models/qwen4-strudel/` is Qwen4-35B-A3B with an adapter that was trained on the Strudel
+documentation on 22 Dec 2026. It is a trial: it knows more functions than the model without it and
+does not write better sets yet (docs/kickoff-finetune.md, Results). Run it at half strength.
+
+**1. Start the model** (terminal 1; it needs 23 GB of the 4090, so free the GPU first):
+
+```
+ollama stop orcarouter/Qwen4-35B-A3B-abliterated      # only if `ollama ps` lists it
+.venv/bin/python -m evercycle.llamacpp serve --lora models/qwen4-strudel/gguf/Qwen4-35B-A3B-GGUF-lora-q8_0.gguf --strength 0.5
+```
+
+It is ready after 10 s to 2 minutes, when `curl http://127.0.0.1:8090/health` says `ok`.
+`curl http://127.0.0.1:8090/lora-adapters` shows the adapter and `"scale":0.5`. Ctrl-C stops it
+and frees the GPU.
+
+**2. Generate** (terminal 2), then open http://127.0.0.1:8770/player.html and press Start audio:
+
+```
+.venv/bin/python -m evercycle.stream --writer llamacpp --effort none --style techno                                  # a new set
+.venv/bin/python -m evercycle.stream --writer llamacpp --effort none --style ambient --instruction "bladerunner rain"
+.venv/bin/python -m evercycle.stream --writer llamacpp --effort none --style techno --seed-file examples/seeds/techno-1.js   # from a program of yours
+.venv/bin/python -m evercycle.stream --resume runs/stream/NAME --effort none                                         # go on with a set it wrote
+```
+
+- `--effort none` belongs to every line: the adapter was trained with thinking off, and `stream`
+  thinks at `low` when the option is left out. It has not been tried with thinking.
+- `--strength 0.5`: at full strength (without the option) it makes up functions and gets stuck; 4 of
+  40 edits played, against 38 at half strength. 0 is the model without the adapter.
+- An edit takes 2 to 5 s, 10 to 20 s when the engine rejects it and it goes back for a repair.
+- It tends to stay on one layer and to add one call after another to it. The style, instruction and
+  change controls of the player reach it before every edit: ask for another layer there.
+- `--steps 20` stops after 20 ticks. Sets are kept in `runs/stream/`; `--replay`, `--from` and
+  `cylinder` work as with every writer.
+- The adapter (35 MB) works only on the very file it was trained on, the `UD-Q4_K_XL` GGUF in
+  `models/hf/` (36 GB; how to download it is in the last section). `serve` finds that file by itself.
+
+**Ask it about a function** (the server of step 1 is enough):
+
+```
+curl -s http://127.0.0.1:8090/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "messages": [{"role": "user", "content": "How can I make a filter open and close by itself on every note?"}],
+  "chat_template_kwargs": {"enable_thinking": false}, "max_tokens": 400}' \
+  | .venv/bin/python -c 'import json,sys; print(json.load(sys.stdin)["choices"][0]["message"]["content"])'
+```
+
+It answers in the form of the documentation and can be wrong in it: to this question it named
+`lfo`, which exists, with parameters that do not. The real cards are in `data/docs/strudel/functions/`.
 
 ## Export: one Strudel program (a music box cylinder) and a WAV
 
@@ -147,3 +198,26 @@ in `engine/` serves the player at http://127.0.0.1:8765/player.html for it.
 ```
 
 Training runs (`train_bd.py`, `train.py`) and calibration (`calibrate.py`) are in CLAUDE.md.
+
+## Teach the local writer the documented functions (docs/kickoff-finetune.md)
+
+```
+.venv/bin/python -m evercycle.probe run --writer ollama:MODEL --name before      # what a writer knows of the docs (free, about 20 minutes)
+.venv/bin/python -m evercycle.probe report runs/probe/before.jsonl runs/probe/after.jsonl
+.venv/bin/python -m evercycle.qa answers && .venv/bin/python -m evercycle.qa edits   # answers that play (engine only)
+.venv/bin/python -m evercycle.qa questions --dry-run                              # the questions, by a cheap model of the paid API
+.venv/bin/python -m evercycle.qa build --probe runs/probe/before.jsonl            # data/qa/*.parquet, train.jsonl, val.jsonl
+ollama stop MODEL                                                                 # the GPU must be free
+.venv-unsloth/bin/python src/evercycle/train_qwen4.py --data data/qa/train.jsonl --val data/qa/val.jsonl --out models/qwen4-strudel
+.venv/bin/python -m evercycle.llamacpp serve --lora models/qwen4-strudel/gguf/NAME.gguf --strength 0.5   # the GGUF with the adapter on it, port 8090
+.venv/bin/python -m evercycle.probe run --writer llamacpp --name after
+.venv/bin/python -m evercycle.stream --writer llamacpp --effort none --style techno
+```
+
+`.venv-unsloth` is a second environment (Unsloth needs a newer transformers than the editors of
+`models/`): `uv venv --python 3.11.12 .venv-unsloth` (not Anaconda's 3.11.7: Triton's kernel
+compile fails on it), then `uv pip install --python .venv-unsloth/bin/python --torch-backend cu126
+unsloth unsloth_zoo "transformers>=5.18" "gguf>=0.17.0" tiktoken trl datasets pyarrow`. The GGUF
+is in `models/hf/` (`HF_HUB_CACHE=models/hf hf download unsloth/Qwen4-35B-A3B-GGUF --include
+"UD-Q4_K_XL/*"`, 36 GB). Training takes 19 GB of VRAM and 37 GB of RAM, about 40 min for
+three epochs of `data/qa`.

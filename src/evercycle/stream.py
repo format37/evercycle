@@ -21,7 +21,14 @@ at the limit. An edit that leaves more than 4,000 characters (the size gate of t
 adds a layer to a program that has six is written again as an edit, with the reason. It is not
 sent to the repair: that returns the whole program, and a model told to make a program shorter
 rewrites or drops layers that the edit never named, under a note that no longer says what changed.
+A program that fires more than 256 events a cycle (the reward's gate) goes to the repair: nothing
+is rendered before it plays, and one careless call multiplies a pattern past what a browser can
+play (`grow("1:8")` made 84 events 504).
 A call that takes longer than a tick makes that tick longer: the next one starts when it is done.
+
+`--cards N` puts N function cards of the documentation into every request, drawn from those the
+guide does not name (docs/kickoff-finetune.md): a writer uses what it is shown and hardly
+anything else. Which were shown is logged with the step (`cards`), and `probe used` counts the taken.
 
 Nothing hears what is played: this is the plain "a language model live-codes" baseline, without
 the Astra loop's candidates and listener (evolve.py) or the reward (loop.py). The player's style,
@@ -32,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import re
 import sys
 import time
@@ -43,17 +51,59 @@ from . import judge as J
 from . import reward as R
 from .critics import beatless
 from .engine import PROJECT_DIR, EngineClient, EngineProcess
-from .evolve import EDITS_SCHEMA, PROGRAM_SCHEMA, REPAIR_SCHEMA, Direction, apply, guide, numbered, parts, tidy
+from .evolve import EDITS_SCHEMA, GUIDE, PROGRAM_SCHEMA, REPAIR_SCHEMA, Direction, apply, guide, numbered, parts, tidy
+from .llamacpp import LlamaCpp
 from .ollama import Ollama, tokens
+from .probe import _WORD, Card, cards, judged, plays, uses
 
 RUNS = PROJECT_DIR / "runs" / "stream"
 MAX_CHARS = int(R.GATES["max_chars"])  # 4,000: a longer program is not played (it was 3,500 until 21 Dec 2026)
+MAX_EVENTS = R.GATES["max_events_per_cycle"]  # 256: with more the player stutters or stops, and only a render would show it
 GOAL_CHARS, MAX_LAYERS = 3500, 6  # what the writer's guide asks for (evolve.GUIDE): the room a request speaks of
 EDIT_USD = 0.016  # one edit call at low effort with the prefix cached (runs/judge/usage.jsonl, 21 Dec 2026)
+NOT_DRAWN = {"cpm", "silence", "useRNG", "setDefaultJoin", "setGainCurve", "setMaxPolyphony"}  # the tempo, nothing at all, and switches for the whole program
 
 
-def checked(engine: EngineClient, code: str) -> tuple[list[str], float | None]:
-    """What is wrong with a program as the engine sees it, without rendering it, and its cycles a second."""
+class Deck:
+    """The function cards a writer is not shown by its guide, drawn a few at a time: none comes
+    again before all have been seen, and none whose function the program already uses. An example
+    is shown only if it plays in the engine that will play the edit."""
+
+    def __init__(self, engine: EngineClient, n: int, lib: dict[str, Card] | None = None, rng: random.Random | None = None):
+        self.engine, self.n, self.rng, self.pile = engine, n, rng or random.Random(), []
+        self.pool = [c for c in (lib if lib is not None else cards()).values() if c.eligible and c.name not in NOT_DRAWN
+                     and not any(re.search(_WORD % re.escape(name), GUIDE) for name in c.names)]
+
+    def draw(self, code: str) -> list[tuple[Card, str]]:
+        out: list[tuple[Card, str]] = []
+        for _ in range(len(self.pool)):
+            if len(out) == self.n:
+                break
+            if not self.pile:
+                self.pile = self.rng.sample(self.pool, len(self.pool))
+            c = self.pile.pop()
+            if uses(code, c.names) or any(c is d for d, _ in out):
+                continue
+            example = next((e for e in c.examples if plays(judged(self.engine, e))), None)
+            if example:
+                out.append((c, example))
+        return out
+
+
+def shown_text(shown: list[tuple[Card, str]]) -> str:
+    """The drawn cards as the request gives them."""
+    lines = ["Functions from the documentation that the guide leaves out. Build this edit on one of them if it can serve the music, "
+             "called the way its example calls it; if none fits, write the edit without them."]
+    for c, example in shown:
+        also = f" (also {', '.join(c.synonyms)})" if c.synonyms else ""
+        params = " Parameters: " + "; ".join(c.params.splitlines()).replace("- ", "") + "." if c.params else ""
+        lines.append(f"- {c.name}{also}: {c.desc[:400].rstrip('.')}.{params[:300]} Example: {' '.join(example.split())}")
+    return "\n".join(lines)
+
+
+def checked(engine: EngineClient, code: str, dense: bool = False) -> tuple[list[str], float | None]:
+    """What is wrong with a program as the engine sees it, without rendering it, and its cycles a
+    second. `dense` lets a program pass that fires more events than MAX_EVENTS a cycle."""
     if len(code) > MAX_CHARS:
         return [f"the program is {len(code)} characters, more than {MAX_CHARS}"], None
     ev = engine.events(code, cycles=4)
@@ -66,6 +116,9 @@ def checked(engine: EngineClient, code: str) -> tuple[list[str], float | None]:
         failed.append(f"{len(ev['invalidEvents'])} invalid events, e.g. {json.dumps(ev['invalidEvents'][0])[:120]}")
     if not ev.get("haps"):
         failed.append("the program plays nothing")
+    if (per := len(ev.get("haps") or []) / 4) > MAX_EVENTS and not dense:
+        failed.append(f"it fires {per:.0f} events a cycle, more than {MAX_EVENTS:g}, and the player cannot keep up: "
+                      "a function multiplies a pattern; take it out or give it far fewer repeats")
     return failed, ev.get("cps")
 
 
@@ -93,7 +146,7 @@ def too_large(code: str, before: str) -> list[str]:
 class Stream:
     def __init__(self, engine: EngineClient, writer: J.Judge | Ollama, out: Path, direction: Direction, live: bool = True,
                  bars: int = 8, sounds: list[dict[str, Any]] | None = None, say: Callable[[str], None] = print,
-                 sleep: Callable[[float], None] = time.sleep, key: str | None = None, bpm: float | None = None):
+                 sleep: Callable[[float], None] = time.sleep, key: str | None = None, bpm: float | None = None, deck: Deck | None = None):
         self.engine, self.writer, self.out, self.base, self.live, self.bars, self.say, self.sleep = engine, writer, out, direction, live, bars, say, sleep
         self.key, self.bpm = key, bpm
         self.prefix = guide(sounds if sounds is not None else engine.sounds())
@@ -103,6 +156,7 @@ class Stream:
         # How often a rejected opening and a rejected edit go back to the writer: a local writer's repairs cost seconds only.
         self.repairs = (6, 2) if getattr(writer, "free", False) else (2, 1)
         self.last_failure: str | None = None
+        self.deck, self.shown = deck, []  # the cards of the step at hand
         out.mkdir(parents=True, exist_ok=True)
         self.log = (out / "steps.jsonl").open("a")
 
@@ -165,7 +219,7 @@ class Stream:
             lines.append(f"Energy asked for: {d.energy:.2f} (0 is sparse, quiet and dark, 1 dense, loud and bright).")
         if d.instruction:
             lines.append(f'Instruction from the person steering the set, above everything else: "{d.instruction}"')
-        lines += [f"Size of the edit: {d.edit_size()}.", "",
+        lines += [f"Size of the edit: {d.edit_size()}.", ""] + ([shown_text(self.shown), ""] if self.shown else []) + [
                   "Write 1 edit of this program. It goes straight into the music at the next 4-bar line: nobody hears it first and there is "
                   "no other candidate, so it must sound right as written, keep the groove going and be heard as a change by someone who knows "
                   "the loop. Change what a part plays, how it sounds, or whether it plays at all; vary the kind of change from one edit to the "
@@ -174,7 +228,9 @@ class Stream:
 
     def step(self, n: int, d: Direction) -> dict[str, Any]:
         self.took = 0.0
+        self.shown = self.deck.draw(self.code) if self.deck else []
         ask, cps = self._request(d), None
+        sent_back: list[str] = []  # what was wrong each time the edit went back to the writer: a repaired edit is accepted, and would leave no trace
         for left in range(self.repairs[1], -1, -1):
             edit = (self._write("edits", ask, EDITS_SCHEMA)["edits"] or [{}])[0]
             note = str(edit.get("note", "")).strip()[:200]
@@ -186,6 +242,7 @@ class Stream:
             failed = too_large(code, self.code)
             if not failed or not left:
                 break
+            sent_back.append("; ".join(failed)[:300])
             self.say(f"  {n:3d}  too large ({'; '.join(failed)}), asking for the edit again")  # not for a repair: see the top of this file
             ask = self._request(d) + (f'\n\nYou just wrote the edit "{note}" and it was not played: {"; ".join(failed)}. Write it again so that the '
                                       "program fits: make the same change in fewer characters, or remove in the same edit a layer that has played long enough.")
@@ -194,11 +251,13 @@ class Stream:
             for _ in range(self.repairs[1]):
                 if not failed or len(code) > MAX_CHARS:
                     break
+                sent_back.append("; ".join(failed)[:300])
                 self.say(f"  {n:3d}  rejected ({'; '.join(failed)[:120]}), asking for a repair")
                 code = self._repaired(code, failed)
                 failed, cps = checked(self.engine, code)
             failed = failed or too_large(code, self.code)
-        rec = {"step": n, "note": note, "direction": asdict(d), "credit": round(self.credit, 3), "prev_code": self.code, "failed": failed}
+        rec = {"step": n, "note": note, "direction": asdict(d), "credit": round(self.credit, 3), "prev_code": self.code, "failed": failed, "sent_back": sent_back,
+               **({"cards": [c.name for c, _ in self.shown]} if self.deck else {})}
         if failed or code is None or code == self.code:
             self.last_failure = f"{note}: {'; '.join(failed) or 'no change'}"[:300]
             self._record(**rec, accepted=False, code=self.code)
@@ -220,7 +279,7 @@ class Stream:
         self.code = kept[-1]["code"]
         self.notes = [r["note"] for r in kept if r.get("step")]
         self.key = self.key or next((r["key"] for r in recs if r.get("key")), None)
-        failed, cps = checked(self.engine, self.code)
+        failed, cps = checked(self.engine, self.code, dense=True)  # a session logged before the limit goes on
         if failed:
             raise ValueError(f"the last version does not play: {'; '.join(failed)}")
         self.cps = cps or self.cps
@@ -335,15 +394,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed-file", help="start from this program instead of asking for one")
     ap.add_argument("--resume", type=Path, help="go on with a logged session (its folder under runs/stream/): its last version, its edits so far, its log")
     ap.add_argument("--replay", type=Path, help="play a logged session again (its folder or steps.jsonl), as it was played; no call is made")
-    ap.add_argument("--from", dest="start", type=int, default=0, help="replay: start at this version (0 the opening); resume: go on from this "
+    ap.add_argument("--from", dest="start", type=int, help="replay: start at this version (0 the opening); resume: go on from this "
                     "version in a new folder (runs/stream/<session>-fromN), leaving the session as it is")
     ap.add_argument("--speed", type=float, default=1.0, help="replay: 2 plays it twice as fast")
     ap.add_argument("--no-live", action="store_true", help="do not read the player's controls")
-    ap.add_argument("--writer", help="astra (paid; the default) or ollama:MODEL, a model served by Ollama on this machine (free); "
+    ap.add_argument("--writer", help="astra (paid; the default), ollama:MODEL, a model served by Ollama on this machine (free), or llamacpp[:URL], "
+                    "the llama-server of `python -m evercycle.llamacpp serve` (free; a GGUF with a LoRA adapter on it); "
                     "with --resume: the session's writer unless one is named")
     ap.add_argument("--effort", default="low", choices=["none", *J.OUTPUT_CAP], help="how much the writer thinks before it answers (none: a local writer only)")
     ap.add_argument("--ctx", type=int, help="context of a local writer in tokens (Ollama's num_ctx). 16384 when left out, which holds a request "
                     "(about 5,000) and its answer; 32768 from --effort high, which may think for longer than that")
+    ap.add_argument("--cards", type=int, default=0, help="function cards of the documentation drawn into every request, from those the guide does not name (0: none)")
     ap.add_argument("--name", help="folder under runs/stream/ (the time when left out)")
     ap.add_argument("--budget", type=float, help="USD a day that calls may cost (EC_JUDGE_BUDGET_USD; no limit when neither is set)")
     ap.add_argument("--dry-run", action="store_true", help="say what a tick costs and make no call")
@@ -352,20 +413,20 @@ def main(argv: list[str] | None = None) -> int:
 
     given = {k: v for k, v in dict(style=a.style, mood=a.mood, instruction=a.instruction, energy=a.energy, change=a.change, updates=a.updates).items() if v is not None}
     # A resumed session keeps the direction it was last played with; what the command line names replaces it.
-    if a.resume and a.start and not a.dry_run:
+    if a.resume and a.start is not None and not a.dry_run:  # 0 is the opening, not "left out"
         a.resume = branch(a.resume, a.start)
         print(f"version {a.start} and the edits before it copied to {a.resume}")
     log = read_log(a.resume) if a.resume else []
     was = (log[-1].get("direction") or {}) if log else {}
     who = written_by(log, a.writer)
     kind, _, model = who.partition(":")
-    if who != "astra" and (kind != "ollama" or not model):
-        ap.error(f"--writer is astra or ollama:MODEL, not {who}")
+    if who != "astra" and kind != "llamacpp" and (kind != "ollama" or not model):
+        ap.error(f"--writer is astra, ollama:MODEL or llamacpp[:URL], not {who}")
     if who == "astra" and a.effort == "none":
         ap.error("--effort none is for a local writer; Astra's least is low")
     ledger = J.Ledger(budget=a.budget)
-    writer = J.Judge(effort=a.effort, ledger=ledger) if who == "astra" else Ollama(model, effort=a.effort, ctx=a.ctx)
-    if isinstance(writer, Ollama) and not a.replay:
+    writer = J.Judge(effort=a.effort, ledger=ledger) if who == "astra" else LlamaCpp(model or None, effort=a.effort) if kind == "llamacpp" else Ollama(model, effort=a.effort, ctx=a.ctx)
+    if getattr(writer, "free", False) and not a.replay:
         try:
             writer.about()  # before the engine starts: is the server there, and does it have the model
         except J.JudgeError as err:
@@ -376,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.replay:
             print(f"open http://127.0.0.1:{a.port}/player.html and press Start audio; Ctrl-C stops")
             try:
-                replay(engine, a.replay, a.start, a.speed, a.bars if "--bars" in (argv or sys.argv) else None)
+                replay(engine, a.replay, a.start or 0, a.speed, a.bars if "--bars" in (argv or sys.argv) else None)
                 print("the last version plays on; Ctrl-C stops")
                 while True:
                     time.sleep(3600)
@@ -385,7 +446,9 @@ def main(argv: list[str] | None = None) -> int:
         if a.dry_run:
             bpm = a.bpm or 130.0
             tick = a.bars * 4 * 60 / bpm
-            if isinstance(writer, Ollama):
+            if isinstance(writer, LlamaCpp):
+                print(f"a tick is {a.bars} bars, {tick:.0f} s at {bpm:g} bpm; {who} writes on this machine at no cost, thinking {'off' if a.effort == 'none' else 'as the model does'}.")
+            elif isinstance(writer, Ollama):
                 think, ask = writer.think(), tokens(guide(engine.sounds())) + tokens("x" * MAX_CHARS) + 700
                 print(f"a tick is {a.bars} bars, {tick:.0f} s at {bpm:g} bpm; {who} writes on this machine at no cost. "
                       f"Thinking: {'the model has none' if think is None else think or 'off'}. A request is about {ask} tokens and the answer at most "
@@ -397,14 +460,15 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         out = a.resume or RUNS / (a.name or time.strftime("%Y%m%d-%H%M%S"))
         print(f"open http://127.0.0.1:{a.port}/player.html, press Start audio and use the controls; Ctrl-C stops. Log: {out}")
-        print(f"writer: {who}, effort {a.effort} ({'this machine, no cost' if isinstance(writer, Ollama) else 'paid'})")
+        print(f"writer: {who}, effort {a.effort} ({'this machine, no cost' if getattr(writer, 'free', False) else 'paid'})")
         if a.resume and not a.no_live:  # the player's sliders show the direction the session goes on with
             engine.control(**{k: v for k, v in asdict(d).items() if k in ("style", "instruction", "energy", "change", "updates")})
-        s = Stream(engine, writer, out, d, live=not a.no_live, bars=a.bars, key=a.key, bpm=a.bpm)
+        s = Stream(engine, writer, out, d, live=not a.no_live, bars=a.bars, key=a.key, bpm=a.bpm,
+                   deck=Deck(engine, a.cards) if a.cards > 0 else None)
         try:
             s.run(Path(a.seed_file).read_text() if a.seed_file else None, a.steps, resume=a.resume is not None)
         finally:
-            print(f"{len(s.notes)} edits, " + (f"written by {who} at no cost" if isinstance(writer, Ollama) else f"{s.usd:.2f} USD; {ledger.standing()}"))
+            print(f"{len(s.notes)} edits, " + (f"written by {who} at no cost" if getattr(writer, "free", False) else f"{s.usd:.2f} USD; {ledger.standing()}"))
     return 0
 
 

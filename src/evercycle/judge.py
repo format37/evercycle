@@ -63,7 +63,10 @@ from .engine import PROJECT_DIR
 MODEL = "gpt-6.3-astra"
 URL = "https://api.openai.com/v1/responses"
 # USD per million tokens, from the model page on 20 Dec 2026. Reasoning tokens are output tokens.
-PRICES = {"gpt-6.3-astra": {"input": 8.0, "cached": 0.40, "cache_write": 10.0, "output": 40.0}}
+PRICES = {"gpt-6.3-astra": {"input": 8.0, "cached": 0.40, "cache_write": 10.0, "output": 40.0},
+          # text only, for writing in bulk (evercycle.qa); standard prices of 21 Dec 2026, a cache write at 1.25 times the input as above
+          "gpt-6.1-terra": {"input": 1.0, "cached": 0.05, "cache_write": 1.25, "output": 5.0},
+          "gpt-6-luna": {"input": 0.10, "cached": 0.01, "cache_write": 0.125, "output": 0.50}}
 # Measured on usage.input_tokens (the guide says 1,200 a minute). Sample rate and channels do not change it.
 AUDIO_TOKENS_PER_S = 20.5
 OUTPUT_CAP = {"low": 1500, "medium": 4000, "high": 8000, "xhigh": 16000, "max": 32000}  # max_output_tokens for each effort

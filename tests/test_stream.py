@@ -1,4 +1,5 @@
 import json
+import random
 
 from evercycle import judge as J
 from evercycle import stream as S
@@ -44,6 +45,7 @@ def test_updates_decide_which_ticks_edit_and_edits_go_straight_to_the_players(tm
     assert '"darker"' in asks[0] and "Write 1 edit" in asks[0] and "bass 1" in asks[1]
     recs = [json.loads(line) for line in (tmp_path / "run" / "steps.jsonl").read_text().splitlines()]
     assert [r["accepted"] for r in recs] == [True, True, True] and (tmp_path / "run" / "final.js").read_text() == s.code
+    assert recs[1]["sent_back"] == [] and len(recs[2]["sent_back"]) == 1 and recs[2]["failed"] == [], "a repaired edit leaves a trace"
 
 
 def test_checked_names_what_the_engine_rejects():
@@ -52,6 +54,9 @@ def test_checked_names_what_the_engine_rejects():
     assert "eval" in S.checked(engine, OPENING + "$: s('bd').nope()")[0][0]
     assert "unknown sounds: zzz" in S.checked(engine, OPENING.replace("hh*8", "zzz"))[0]
     assert "characters" in S.checked(engine, "x" * 4500)[0][0] and S.MAX_CHARS == 4000
+    few = engine.events(OPENING)
+    engine.events = lambda code, cycles=4: {**few, "haps": few["haps"] * 65}
+    assert "260 events a cycle" in S.checked(engine, OPENING)[0][0] and S.checked(engine, OPENING, dense=True) == ([], 0.5)
 
 
 def run_session(tmp_path, steps=3):
@@ -99,6 +104,41 @@ def test_branch_copies_a_session_up_to_a_version(tmp_path, monkeypatch):
     assert S.branch(tmp_path / "run", 1).name.startswith("run-from1-")
 
 
+def test_resume_from_the_opening_leaves_the_session_as_it_is(tmp_path, monkeypatch):
+    monkeypatch.setattr(S, "RUNS", tmp_path / "runs")
+    run_session(tmp_path, steps=3)
+    before = (tmp_path / "run" / "steps.jsonl").read_text()
+
+    class Engine(FakeEngine):
+        def __init__(self, **kw):
+            super().__init__()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return None
+
+    class Local:
+        spec, free, halted = "llamacpp", True, False
+
+        def __init__(self, *a, **kw):
+            pass
+
+        def about(self):
+            return {}
+
+    ran = []
+    monkeypatch.setattr(S, "EngineProcess", Engine)
+    monkeypatch.setattr(S, "LlamaCpp", Local)
+    monkeypatch.setattr(S.Stream, "run", lambda self, code, steps, resume: ran.append((self.out, S.read_log(self.out))))
+    S.main(["--writer", "llamacpp", "--no-live", "--resume", str(tmp_path / "run"), "--from", "0"])
+    out, recs = ran[0]
+    assert out.name == "run-from0" and [r["step"] for r in recs] == [0], "--from 0 is the opening, not left out"
+    S.main(["--writer", "llamacpp", "--no-live", "--resume", str(tmp_path / "run")])
+    assert ran[1][0] == tmp_path / "run" and (tmp_path / "run" / "steps.jsonl").read_text() == before
+
+
 class Adder(Writer):
     """Every edit adds a layer, as a writer left to itself does; `long` makes the first one too long."""
 
@@ -143,3 +183,24 @@ def test_a_session_that_is_over_the_limits_may_stay_as_large_while_it_is_told_to
     assert S.too_large(seven, seven) == [] and "8 layers, more than 7" in S.too_large(seven + '// one more\n$: s("bd")\n', seven)[0]
     s, engine, asks = stream_of(tmp_path, Writer(), seven)  # the edit rewrites layer 3: seven layers before and after
     assert s.notes == ["bass 1"] and "tone(401)" in engine.pushed[-1][0]
+
+
+def test_cards_are_drawn_from_what_the_guide_leaves_out(tmp_path):
+    from evercycle.probe import Card
+    lib = {n: Card(n, [], set(), f"Does the thing that {n} does to a pattern.", "- `x` (number)", ex) for n, ex in {
+        "aaa": ['s("bd").aaa(1)'], "bbb": ["nope()", 's("bd").bbb(2)'], "ccc": ["nope()"], "ddd": ['s("bd").ddd(4)'], "lpf": ['s("bd").lpf(400)'], "cpm": ["cpm(30)"]}.items()}
+    deck = S.Deck(FakeEngine(), 2, lib, random.Random(1))
+    assert {c.name for c in deck.pool} == {"aaa", "bbb", "ccc", "ddd"}, "the guide names lpf, and cpm is the tempo"
+    drawn = deck.draw(OPENING) + deck.draw(OPENING)
+    assert {c.name for c, _ in drawn[:3]} <= {"aaa", "bbb", "ddd"} and all("nope" not in e for _, e in drawn), "only examples that play"
+    assert all(c.name != "aaa" for _ in range(6) for c, _ in deck.draw(OPENING + '$: s("bd").aaa(1)')), "nothing the program already uses"
+
+    engine, post = FakeEngine(), Writer()
+    writer = J.Judge(key="test", ledger=J.Ledger(tmp_path / "usage.jsonl", 5.0), post=post)
+    s = S.Stream(engine, writer, tmp_path / "run", Direction(style="techno"), say=lambda line: None, sleep=lambda x: None, deck=deck)
+    s.run(steps=1)
+    ask = [b["input"][-1]["content"][0]["text"] for b in post.bodies if b["text"]["format"]["name"] == "edits"][0]
+    rec = S.read_log(tmp_path / "run")[1]
+    assert len(rec["cards"]) == 2 and all(f"- {n}: Does the thing" in ask for n in rec["cards"])
+    s.shown = []
+    assert "documentation" not in s._request(Direction(style="techno")), "without cards the request is what it was"

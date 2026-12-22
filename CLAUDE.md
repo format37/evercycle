@@ -1,7 +1,8 @@
 # evercycle
 
 Endless electronic music: a diffusion language model keeps editing a live Strudel program.
-`docs/quickstart.md` lists every command. Read `docs/kickoff.md` for the current plan, `docs/design.md` for architecture and the reward,
+`docs/quickstart.md` lists every command, `docs/data.md` every data source. Read `docs/kickoff.md` for the current plan, `docs/kickoff-finetune.md` for the fine-tune that teaches the
+local writer the documented functions, `docs/design.md` for architecture and the reward,
 `docs/research.md` for sources.
 
 ## Layout
@@ -23,7 +24,12 @@ Endless electronic music: a diffusion language model keeps editing a live Strude
   - `stream.py`, the same API without listening: one edit a tick, checked by the engine (no render) and
     pushed to the players at once, as often as Updates says. Logs in `runs/stream/`.
   - `ollama.py`, a model served by Ollama on this machine as the writer of `stream` in Astra's place
-    (free): the same `ask` as `judge.Judge`, text only, never a listener.
+    (free): the same `ask` as `judge.Judge`, text only, never a listener. `llamacpp.py`, the same for
+    the `llama-server` that Ollama ships: a GGUF with a LoRA adapter on it (`--writer llamacpp`).
+  - Fine-tune of the local writer (docs/kickoff-finetune.md): `probe.py` (what a writer knows of the
+    documented functions; answers are checked in the engine), `qa.py` (the dataset: answers from the
+    docs, questions from a cheap model of the paid API, `data/qa/*.parquet`), `train_qwen4.py` (a LoRA
+    on the Qwen4 GGUF with Unsloth; runs in `.venv-unsloth` and imports nothing of evercycle).
   - GPU: `models/` (one adapter per model: `diffcoder.py`, `mdm.py`, `dreamon.py`, `fim5m.py`),
     `train_bd.py` (Stable-DiffCoder LoRA), `train.py` (open-dcoder), `critics.py`, `bakeoff.py`,
     `evalrun.py`.
@@ -96,6 +102,20 @@ Endless electronic music: a diffusion language model keeps editing a live Strude
   request is about 5,000 tokens, and more context moves the model off the GPU (measurements in
   `ollama.py`). Every step is logged with its `writer`, and `--resume` goes on with that writer
   unless `--writer` names another (`astra` is the paid one).
+- Function cards: `stream --cards 3` draws three cards of the documentation, from those the guide does
+  not name, into every request (0 is the default). The untuned Qwen4 brings in 40 to 50 such functions in
+  40 edits with them and none without, but about a third of those edits cannot be heard
+  (docs/kickoff-finetune.md, Results). `probe used` counts the taken.
+- What a writer knows of the docs: `python -m evercycle.probe run --writer ollama:MODEL|llamacpp --name NAME`
+  (325 function cards, asked by name and by description, with and without the guide; free, about 20
+  minutes), `report A [B]` (the table of a run; with two, the functions gained and lost), `used RUN...`
+  (the documented functions the edits of a session brought in).
+- Dataset and fine-tune of Qwen4: `python -m evercycle.qa answers|edits|questions|orders|build` (the
+  two paid stages take `--dry-run`), then `.venv-unsloth/bin/python src/evercycle/train_qwen4.py --data
+  data/qa/train.jsonl --val data/qa/val.jsonl --out models/NAME` with nothing else on the GPU (`ollama
+  stop MODEL`), then `python -m evercycle.llamacpp serve --lora models/NAME/gguf/FILE.gguf --strength 0.5` (port 8090;
+  `models/qwen4-strudel` gets stuck at full strength; how to generate with it: docs/quickstart.md).
+  The GGUF is in `models/hf/` (`HF_HUB_CACHE`), 36 GB; the adapter belongs to that very file.
 - LLM judge: `python -m evercycle.judge rate CLIP... | compare A B | steps AUDITION_DIR | runs RUN... | usage`
   (a clip is `file.wav` or `file.wav@START-END` in seconds; `--style`, `--effort`, `--no-swap`;
   `runs` renders pairs from the logs of either loop: `--pairs steps|span|both|versus`, `--every N`).
@@ -109,6 +129,11 @@ Endless electronic music: a diffusion language model keeps editing a live Strude
   tracks and artists' sessions is allowed: Alex obtained permission on 20 Dec 2026 from strudel.cc, Switch Angel, DJ_Dave, Sonic Pi and the community.
   This replaces the earlier ban, which followed the Strudel FAQ ("not without permission").
 - Model-written code is evaluated only inside the engine's browser pages, never with Node or Python.
+- No Claude model writes text that a model is trained on, questions included (Alex, 21 Dec 2026):
+  Anthropic's usage policy does not allow outputs to be used to train a model without authorisation.
+  Answers come from the documentation or from people, questions from the OpenAI API
+  (`qa.MODEL`). The Qwen4 dataset also leaves out the Strudel-Synth corpus, which is Claude Opus 4.6
+  output: a caution of the session that built it, for Alex to confirm or lift (docs/kickoff-finetune.md).
 - Strudel is AGPL-3.0-or-later; keep this project AGPL-compatible and do not put "strudel" in its name.
 - Page scripts must stay inside an IIFE or module: Strudel installs functions such as `apply`,
   `seq` and `stack` as globals and overwrites same-named page functions.
