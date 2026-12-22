@@ -204,3 +204,10 @@ def test_cards_are_drawn_from_what_the_guide_leaves_out(tmp_path):
     assert len(rec["cards"]) == 2 and all(f"- {n}: Does the thing" in ask for n in rec["cards"])
     s.shown = []
     assert "documentation" not in s._request(Direction(style="techno")), "without cards the request is what it was"
+
+
+def test_a_long_chain_is_counted_and_the_writer_is_told_before_it_is_full():
+    assert S.chain('// a (b)\n$: note("c2(3,8)").s("saw")\n  .every(2, x => x.fast(2).rev())\n  .gain(.5)') == 4, "not the calls inside a call, a string or a comment"
+    short, long = '$: s("bd")' + ".gain(1)" * 18, '$: s("hh")' + ".gain(1)" * 24
+    said = S.room(f"setcpm(30)\n\n{short}\n\n{long}")
+    assert "Layer 2 chains 25 calls" in said and "Layer 1" not in said

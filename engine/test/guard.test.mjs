@@ -14,6 +14,15 @@ test('accepts locals and arrow callbacks', () => {
   assert.equal(guard('const x = n("0 2 4")\n$: x.off(1/8, p => p.add(7))', globals).ok, true);
 });
 
+test('a chain that is too long is called that, and nesting is called nesting', () => {
+  const chain = guard('$: note("c2")\n$: s("bd")' + '.gain(1)'.repeat(35), globals);
+  assert.match(chain.error, /36 calls chained in one layer are too many, about 29 fit: replace or remove/);
+  assert.equal(guard('$: s("bd")' + '.gain(1)'.repeat(26), globals).ok, true);
+  const nested = guard('$: ' + 'stack('.repeat(70) + 's("bd")' + ')'.repeat(70), globals);
+  assert.equal(nested.ok, false);
+  assert.match(nested.error, /nested too deeply/);
+});
+
 for (const [name, code] of [
   ['loops', 'while(true){}'],
   ['network', 'fetch("http://example.com")'],

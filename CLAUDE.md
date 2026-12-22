@@ -1,8 +1,9 @@
 # evercycle
 
 Endless electronic music: a diffusion language model keeps editing a live Strudel program.
-`docs/quickstart.md` lists every command, `docs/data.md` every data source. Read `docs/kickoff.md` for the current plan, `docs/kickoff-finetune.md` for the fine-tune that teaches the
-local writer the documented functions, `docs/design.md` for architecture and the reward,
+`docs/quickstart.md` lists every command, `docs/data.md` every data source. Read `docs/kickoff.md` for the current plan, `docs/kickoff-finetune-2.md` for the next step of the local
+writer (a set that does not get stuck, the second fine-tune; the first one and its results are in
+`docs/kickoff-finetune.md`), `docs/design.md` for architecture and the reward,
 `docs/research.md` for sources.
 
 ## Layout
@@ -134,7 +135,9 @@ local writer the documented functions, `docs/design.md` for architecture and the
   Answers come from the documentation or from people, questions from the OpenAI API
   (`qa.MODEL`). The Qwen4 dataset also leaves out the Strudel-Synth corpus, which is Claude Opus 4.6
   output: a caution of the session that built it, for Alex to confirm or lift (docs/kickoff-finetune.md).
-- Strudel is AGPL-3.0-or-later; keep this project AGPL-compatible and do not put "strudel" in its name.
+- Strudel is AGPL-3.0-or-later; keep this project AGPL-compatible and do not put "strudel" in its name
+  (the Strudel FAQ asks for that). The model we publish is `evercycle-qwen4-35b-a3b-lora`.
+- Nothing is uploaded to Hugging Face, privately either, before Alex has reviewed the model card (22 Dec 2026).
 - Page scripts must stay inside an IIFE or module: Strudel installs functions such as `apply`,
   `seq` and `stack` as globals and overwrites same-named page functions.
 - Do not call `renderPatternAudio` from @strudel/webaudio: its published build drops every event

@@ -1,6 +1,7 @@
 # Kickoff: teach the local writer the documented functions
 
-Paste into the next session: **"Read docs/kickoff-finetune.md and docs/data.md, then carry out the plan."**
+Carried out on 22 December 2026 (Results, below). The next session starts from
+[kickoff-finetune-2.md](kickoff-finetune-2.md).
 
 Written on 21 December 2026, late evening. It is beside [kickoff.md](kickoff.md), not in its
 place: that plan is about which edits are better music, this one about what the local writer
@@ -98,6 +99,31 @@ none whose function the program already uses. The writer is the untuned model, 4
 
 Next, before `--cards` becomes a default: a touched layer that plays nothing goes back to the
 writer, as does an edit that leaves every event as it was (`digest`); then the same sessions again.
+
+### Why a longer set got stuck, and a list of calls instead of code (22 Dec, evening)
+
+Alex played `runs/stream/20261222-145620` at strength 0.5: good at first, then from step 48 nearly
+every edit was refused. The guard allows 60 levels of nesting and a chain of calls spends two a call, so a
+layer holds about 29 calls; the layer had 29, and this adapter adds. The error said "nested too
+deeply". Now it names the chain, and the request warns from 20 calls on (`stream.LONG_CHAIN`).
+
+Edits that play, one try for each of 12 programs of three sessions and five tries at the stuck step
+(with the warning). "List": the answer is a list of calls (`fn` one of 629 documented names, `args`
+as text), whose length the schema caps, so the server cannot write more:
+
+| | code, as now | list, at most 28 | list, at most 12 |
+|---|---|---|---|
+| adapter at 0.5: 12 programs / stuck step | 10 / 0 of 5 | 7 / 5 of 5 | 11 / 5 of 5 |
+| untuned: 12 programs / stuck step | 12 / 5 of 5 | 9 / 3 of 5 | 9 / 5 of 5 |
+
+- The cap holds, and the writer fills it: with 12 allowed the median layer has 12. Nobody has
+  listened to what cutting a layer of 28 calls to 12 does to the music.
+- The list costs the untuned writer edits: most failures are brackets around `args`, which could be
+  taken off. No answer in either form made up a name here, so that advantage is not shown.
+- The untuned writer gets out of the stuck step in either form: a rejected edit should go to it
+  (the server takes `"lora": [{"id": 0, "scale": 0}]` with a single request).
+- For the next dataset: 39 of the 154 base programs have a layer of 20 calls or more, and the request
+  now says not to add to it, while every edit row adds. Rows on those need another edit.
 
 Two faults of the tools found on the way and mended: `stream --resume SESSION --from 0` went on
 with the session itself instead of a copy, and an edit that was rejected and then repaired left no

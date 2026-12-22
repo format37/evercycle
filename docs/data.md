@@ -265,8 +265,10 @@ reward; useful only to compare models).
 ## Before training: licences and terms
 
 - Strudel-Synth: CC BY 4.0, and its programs are Claude Opus 4.6 outputs.
-- Sources 6 and 7 (and the verdicts of 10) are OpenAI API outputs. OpenAI's terms restrict using
-  outputs to develop competing models; check them for this use.
+- Sources 6 and 7 (and the verdicts of 10) are OpenAI API outputs. The OpenAI
+  Services Agreement (API customers, 1 Jan 2026), clause 3.3(e), forbids using output "to develop
+  artificial intelligence models that compete with OpenAI's products and services" and does not
+  define "compete" (read on 22 Dec 2026; docs/kickoff-finetune-2.md, step 6).
 - The docs are AGPL-3.0-or-later; the project must stay AGPL-compatible (CLAUDE.md).
 - Most example tracks of the Strudel repo are CC BY-NC-SA 4.0 (non-commercial, share-alike), some
   are arrangements of copyrighted music, and the drum patterns are GPL-3.0 (see "Cloned

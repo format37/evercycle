@@ -81,9 +81,22 @@ export function guard(code, globals, limits = LIMITS) {
     };
     collect(ast);
 
+    // Every call of a chain (`s("bd").gain(1).room(1)`) is two levels deeper than the one after it, so
+    // a long chain meets the depth limit without any nesting: say which of the two it was.
+    const chained = (node) => {
+      let n = 0;
+      for (let c = node; c?.type === 'CallExpression'; c = c.callee.type === 'MemberExpression' ? c.callee.object : null) n++;
+      return n;
+    };
+    let longest = 0;
     const visit = (node, parent, key, depth) => {
       if (!node || typeof node.type !== 'string') return;
-      if (depth > limits.maxDepth) throw new Reject(at(node, 'expression nested too deeply'));
+      if (parent.type === 'Program') longest = 0;
+      if (node.type === 'CallExpression' && key !== 'object') longest = Math.max(longest, chained(node));
+      if (depth > limits.maxDepth)
+        throw new Reject(at(node, longest * 2 > limits.maxDepth * 0.7
+          ? `${longest} calls chained in one layer are too many, about ${limits.maxDepth / 2 - 1} fit: replace or remove calls in it, or edit another layer`
+          : 'expression nested too deeply'));
       if (!ALLOWED_NODES.has(node.type)) throw new Reject(at(node, `${node.type} is not allowed`));
       switch (node.type) {
         case 'LabeledStatement':

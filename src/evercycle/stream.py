@@ -54,11 +54,12 @@ from .engine import PROJECT_DIR, EngineClient, EngineProcess
 from .evolve import EDITS_SCHEMA, GUIDE, PROGRAM_SCHEMA, REPAIR_SCHEMA, Direction, apply, guide, numbered, parts, tidy
 from .llamacpp import LlamaCpp
 from .ollama import Ollama, tokens
-from .probe import _WORD, Card, cards, judged, plays, uses
+from .probe import _WORD, Card, bare, cards, judged, plays, uses
 
 RUNS = PROJECT_DIR / "runs" / "stream"
 MAX_CHARS = int(R.GATES["max_chars"])  # 4,000: a longer program is not played (it was 3,500 until 21 Dec 2026)
 MAX_EVENTS = R.GATES["max_events_per_cycle"]  # 256: with more the player stutters or stops, and only a render would show it
+MAX_CHAIN, LONG_CHAIN = 29, 20  # calls chained in one layer: about where the engine's guard refuses it, and from where the writer is warned
 GOAL_CHARS, MAX_LAYERS = 3500, 6  # what the writer's guide asks for (evolve.GUIDE): the room a request speaks of
 EDIT_USD = 0.016  # one edit call at low effort with the prefix cached (runs/judge/usage.jsonl, 21 Dec 2026)
 NOT_DRAWN = {"cpm", "silence", "useRNG", "setDefaultJoin", "setGainCurve", "setMaxPolyphony"}  # the tempo, nothing at all, and switches for the whole program
@@ -122,6 +123,18 @@ def checked(engine: EngineClient, code: str, dense: bool = False) -> tuple[list[
     return failed, ev.get("cps")
 
 
+def chain(layer: str) -> int:
+    """How many calls a layer chains one after another; those inside the brackets of a call do not count."""
+    n = depth = 0
+    for m in re.finditer(r"([A-Za-z_$][\w$]*\s*)?(\()|\)", bare(layer)):
+        if m[2]:
+            n += depth == 0 and bool(m[1])
+            depth += 1
+        else:
+            depth -= 1
+    return n
+
+
 def room(code: str) -> str:
     """What the writer is told about the size of the program, so that an edit does not run into its limits."""
     chars, n = len(code), len(parts(code)[1])
@@ -132,6 +145,9 @@ def room(code: str) -> str:
         said += " It has every layer it may have: an edit that adds one removes another in the same edit."
     if chars > GOAL_CHARS - 300:
         said += " It is nearly full: what this edit adds in characters it takes away elsewhere."
+    for i, layer in enumerate(parts(code)[1], 1):
+        if (calls := chain(layer)) >= LONG_CHAIN:
+            said += f" Layer {i} chains {calls} calls and may have at most {MAX_CHAIN}: do not add to it, replace or remove calls in it, or edit another layer."
     return said
 
 
