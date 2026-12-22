@@ -136,6 +136,12 @@ test('render: a duck lands on its event', async () => {
   assert.ok(level(ducked, 0.7, 0.9) > 0.8 * level(free, 0.7, 0.9), 'and comes back after the attack');
 });
 
+test('events: an exact fraction among the values of an event is no reason to refuse the program', async () => {
+  const r = await server.engine.events('note("c3 e3").s("sawtooth").lpf(600).env("<0 0.2 0.5 1>")', { cycles: 1 });
+  assert.equal(r.ok, true, r.error);
+  assert.ok(r.haps.length > 0 && r.digest);
+});
+
 test('events: the digest covers the controls the listed events leave out', async () => {
   const a = await server.engine.events('$: note("c2*4").s("sawtooth").lpf(600).lpenv(2)', { cycles: 1 });
   const b = await server.engine.events('$: note("c2*4").s("sawtooth").lpf(600).lpenv(6)', { cycles: 1 });

@@ -136,7 +136,7 @@ function hashText(text) {
 }
 // Every value of an event as text, functions included (a callback is part of what plays).
 function fullValue(value) {
-  return JSON.stringify(value, (k, v) => (typeof v === 'function' ? String(v) : v)) ?? String(value);
+  return JSON.stringify(value, (k, v) => (typeof v === 'function' || typeof v === 'bigint' ? String(v) : v)) ?? String(value); // an exact fraction holds BigInts
 }
 // In the audio worklet every processor gets a generator of its own, seeded from what it was
 // made with (the frequency and the begin and end time of its event): the order in which the
