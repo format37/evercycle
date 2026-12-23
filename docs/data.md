@@ -24,7 +24,7 @@ Preference pairs (the same program, a kept and a rejected edit) come from the As
 | 2 | Infill bench | `data/bench/infill.jsonl` | 300 | from 1 | none | **held out: do not train** |
 | 3 | Strudel docs | `data/docs/strudel/` | 54 pages, 606 functions, 1,121 chunks | Strudel authors | none | API knowledge, RAG |
 | 4 | Artist sessions (Switch Angel) | `data/sessions/` | 8 sessions, 75 states | the artist, transcribed from video | none (real choices) | edits as a person makes them |
-| 5 | Seeds | `examples/seeds/` | 16 programs, 8 styles | written for the project | style | openings, eval seeds |
+| 5 | Seeds | `examples/seeds/` | 17 programs, 9 styles | written for the project; `trance-1` by GPT-6.3 Astra | style | openings, eval seeds |
 | 6 | Astra loop (`evolve`) | `runs/evolve/*/NN-style/steps.jsonl` | 22 sessions, 82 steps, 328 candidates | GPT-6.3 Astra | Astra's verdict on each candidate; one kept | edits + preference pairs |
 | 7 | Astra stream (`stream`) | `runs/stream/*/steps.jsonl` | 78 unique edits (67 Astra, 11 Qwen), 3 openings | Astra, Qwen via Ollama | kept, not heard; Alex liked one session | edits in the target format |
 | 8 | Local editor logs (`jam`) | `runs/roll1-*`, `runs/eval-*`, `runs/depth*`, `runs/realtime-*`, `runs/jam-*` | 3,774 steps, 11,742 candidates | rule editor, diffusion models | the reward's scores | negatives mostly; see below |
@@ -104,9 +104,10 @@ section "Cloned repositories" lists them with their commits.
 
 ## 5. Seeds
 
-- `examples/seeds/<style>-N.js`: 16 programs, two each of ambient, drum and bass, electro, hard
+- `examples/seeds/<style>-N.js`: 17 programs, one of trance and two each of ambient, drum and bass, electro, hard
   industrial techno, kraftwerk, lo-fi, synthwave and techno. Written for the project as starting
-  points of the jam loop and the sweeps. Use as openings or keep as evaluation seeds.
+  points of the jam loop and the sweeps. Use as openings or keep as evaluation seeds. `trance-1` is the
+  last version of `runs/evolve/seed-chicane` (Astra, 23 Dec 2026).
 
 ## 6. Astra loop (`evolve`)
 

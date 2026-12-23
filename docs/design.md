@@ -145,7 +145,7 @@ notes against the session key (`features.in_key`), not against whichever key fit
 tag spreads evenly over 0..1), `@style` comes from a program's own genre title comment where it has
 one (15% of the corpus), and each tag is dropped at random in training so the editor also works
 without it. Style seeds live in `examples/seeds/` (techno, electro, drum and bass, kraftwerk, hard
-industrial techno, and since 20 Dec ambient, lo-fi and synthwave); `--style` picks one, in any of
+industrial techno, since 20 Dec ambient, lo-fi and synthwave, and since 23 Dec trance); `--style` picks one, in any of
 its spellings (`critics.canonical_style`). Ambient has no beat: the controller offers it no drum
 role when a layer is added (`critics.BEATLESS`).
 
