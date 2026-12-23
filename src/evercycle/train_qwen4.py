@@ -5,6 +5,7 @@ the project) and imports nothing of evercycle:
 
     .venv-unsloth/bin/python src/evercycle/train_qwen4.py --data data/qa/train.jsonl --val data/qa/val.jsonl \
         --out models/qwen4-strudel --epochs 3
+    ... --data data/qa2/train.jsonl --val data/qa2/val.jsonl --out models/evercycle-qwen4-v2 --epochs 2 --max-seq 2048
     ... --max-steps 30 --out models/qwen4-trial      # a trial: seconds a step and the peak of memory
 
 The adapter is trained on the GGUF itself (Unsloth's packed GGUF training), on the attention and
@@ -51,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--data", type=Path, required=True, help="rows as {\"messages\": [...]} lines (data/qa/train.jsonl)")
     ap.add_argument("--val", type=Path, help="held-out rows: their loss is measured before and after")
-    ap.add_argument("--val-rows", type=int, default=40, help="so many of them: a forward pass is slow with layers in RAM")
+    ap.add_argument("--val-rows", type=int, default=40, help="so many of them, questions and edits each: a forward pass is slow with layers in RAM")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--quant", default="UD-Q4_K_XL")
     ap.add_argument("--max-seq", type=int, default=1536, help="longer rows are left out; the longest edit row of data/qa is 1,361 tokens")
@@ -97,7 +98,11 @@ def main(argv: list[str] | None = None) -> int:
         return kept
 
     train = rows(args.data).shuffle(seed=args.seed)
-    val = rows(args.val).shuffle(seed=args.seed).select(range(args.val_rows)) if args.val and args.val_rows else None
+    val = None
+    if args.val and args.val_rows:  # questions and edits apart: one loss over both would hide which of them is learned by heart
+        held = rows(args.val).shuffle(seed=args.seed)
+        parts = {"questions": held.filter(lambda k: k in ("effect", "named"), input_columns="kind"), "edits": held.filter(lambda k: k in ("edit", "recovery"), input_columns="kind")}
+        val = {name: ds.select(range(min(args.val_rows, len(ds)))) for name, ds in parts.items() if len(ds)}
     print("a row as the trainer sees it:\n" + train[0]["text"][:700], flush=True)
 
     steps: list[float] = []
@@ -116,14 +121,14 @@ def main(argv: list[str] | None = None) -> int:
             gradient_accumulation_steps=args.accum, warmup_steps=5, num_train_epochs=args.epochs, max_steps=args.max_steps,
             learning_rate=args.lr, logging_steps=1 if args.max_steps > 0 else 10, optim="adamw_8bit", weight_decay=0.001,
             lr_scheduler_type="linear", seed=args.seed, output_dir=str(args.out / "checkpoints"), save_strategy="epoch",
-            eval_strategy="no", report_to="none"))
+            eval_strategy="epoch" if val and args.max_steps < 0 else "no", report_to="none"))
     trainer = train_on_responses_only(trainer, instruction_part=USER, response_part=ASSISTANT)
 
-    def val_loss() -> float | None:
+    def val_loss() -> dict[str, float] | None:
         if val is None:
             return None
         try:
-            return round(trainer.evaluate()["eval_loss"], 4)
+            return {k[len("eval_"):-len("_loss")]: round(v, 4) for k, v in trainer.evaluate().items() if k.endswith("_loss")}
         except Exception as err:  # the loss of the held-out rows is a measurement, not a reason to lose the run
             print(f"no held-out loss: {err}", flush=True)
             return None
@@ -151,7 +156,7 @@ def main(argv: list[str] | None = None) -> int:
         "step_s": round(statistics.median(steps[1:]), 2) if len(steps) > 1 else None, "train_s": round(stats.metrics["train_runtime"]),
         "train_loss": round(stats.metrics["train_loss"], 4), "val_loss_before": before, "val_loss_after": after,
         "peak_gpu_gb": round(torch.cuda.max_memory_reserved() / 2**30, 2), "peak_ram_gb": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20, 1),
-        "gguf": gguf, "log": [{k: v for k, v in r.items() if k in ("step", "loss", "eval_loss", "learning_rate")} for r in trainer.state.log_history],
+        "gguf": gguf, "log": [{k: v for k, v in r.items() if k in ("step", "epoch", "loss", "learning_rate") or k.endswith("_loss")} for r in trainer.state.log_history],
     }
     (args.out / "run.json").write_text(json.dumps(run, indent=1))
     print(json.dumps({k: v for k, v in run.items() if k != "log"}, indent=1), flush=True)

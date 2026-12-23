@@ -31,6 +31,10 @@ writer (a set that does not get stuck, the second fine-tune; the first one and i
     documented functions; answers are checked in the engine), `qa.py` (the dataset: answers from the
     docs, questions from a cheap model of the paid API, `data/qa/*.parquet`), `train_qwen4.py` (a LoRA
     on the Qwen4 GGUF with Unsloth; runs in `.venv-unsloth` and imports nothing of evercycle).
+  - Second fine-tune (docs/kickoff-finetune-2.md): `harvest.py` (the untuned model plays sessions with
+    function cards in front of it; its good edits are kept, `runs/harvest/NAME`), `calls.py` (a layer as
+    a list of calls and back), `qa2.py` (the dataset `data/qa2/`: the questions of the first one, the
+    harvest's edits without the cards, refused edits with the one that played).
   - GPU: `models/` (one adapter per model: `diffcoder.py`, `mdm.py`, `dreamon.py`, `fim5m.py`),
     `train_bd.py` (Stable-DiffCoder LoRA), `train.py` (open-dcoder), `critics.py`, `bakeoff.py`,
     `evalrun.py`.
@@ -97,6 +101,15 @@ writer (a set that does not get stuck, the second fine-tune; the first one and i
   (`--from N`: from version N, in a new folder). `python -m evercycle.cylinder RUN` writes the
   session as one Strudel program for strudel.cc (`arrange` of every version from its own cycle;
   `--from`, `--to`, `--bars`, `--wav` renders it).
+- Complexity: `stream --complexity 5..25` (or the player's slider; no limit until it is set) is the most
+  calls a layer may chain; it holds the layers an edit touches, and one that is over it only has to get
+  shorter. With an adapter on the llama-server a refused edit is asked for again as an edit from the
+  untuned model before the program goes to the repair. Every try is in the log (`tries`), and the
+  request without its cards (`request`). An edit whose layer plays
+  nothing, or that changes no event, is refused as well (on by default; `--no-audible`).
+- The second adapter, `models/evercycle-qwen4-v2`, runs at full strength and writes lists of calls, without the guide:
+  `stream --writer llamacpp --effort none --format calls --guide none --complexity 15`. With the guide in front it uses
+  only the functions the guide names. Results: docs/kickoff-finetune-2.md. Its model card, a draft: docs/model-card.md.
 - The same with a local model, free: `stream --writer ollama:orcarouter/Qwen4-35B-A3B-abliterated`
   (any model of `ollama list`). `--effort none|low|...` is its thinking level (low: an edit in 7 to
   16 s; none: 1 to 2 s, more rejected edits). `--ctx` is its context, 16,384 when left out: a
@@ -117,6 +130,10 @@ writer (a set that does not get stuck, the second fine-tune; the first one and i
   stop MODEL`), then `python -m evercycle.llamacpp serve --lora models/NAME/gguf/FILE.gguf --strength 0.5` (port 8090;
   `models/qwen4-strudel` gets stuck at full strength; how to generate with it: docs/quickstart.md).
   The GGUF is in `models/hf/` (`HF_HUB_CACHE`), 36 GB; the adapter belongs to that very file.
+- Second dataset, free: `python -m evercycle.harvest briefs|write|measure|report --name NAME` (the untuned
+  model plays sessions with cards), `python -m evercycle.qa2 notes|follows|build|show --harvest NAME`
+  (docs/quickstart.md has them in order). `blind make NAME RUNS...`: sessions as A, B, C for listening.
+  An adapter needs the server's usual margin: `serve --margin 256` is for the untuned model only.
 - LLM judge: `python -m evercycle.judge rate CLIP... | compare A B | steps AUDITION_DIR | runs RUN... | usage`
   (a clip is `file.wav` or `file.wav@START-END` in seconds; `--style`, `--effort`, `--no-swap`;
   `runs` renders pairs from the logs of either loop: `--pairs steps|span|both|versus`, `--every N`).

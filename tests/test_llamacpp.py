@@ -73,6 +73,8 @@ def test_the_server_is_started_on_the_gguf_where_it_lies_with_the_adapter_on_it(
     cmd, env = L.command(str(gguf), str(lora), port=8091)
     assert cmd[:3] == [str(server), "-m", str(gguf)] and cmd[-2:] == ["--lora", str(lora)] and "8091" in cmd
     assert L.command(str(gguf), str(lora), strength=0.5)[0][-2:] == ["--lora-scaled", f"{lora}:0.5"]
+    roomy = L.command(str(gguf), slots=2, ctx=8192, margin=256)[0]
+    assert roomy[roomy.index("-c") + 1] == "16384" and roomy[roomy.index("-np") + 1] == "2" and roomy[-2:] == ["-fitt", "256"]
     assert not any(c.startswith("--lora") for c in L.command(str(gguf), strength=0.5)[0]), "no adapter, no strength"
     assert env["LD_LIBRARY_PATH"].startswith(f"{server.parent}:{server.parent / 'cuda_v13'}")
     assert env["GGML_BACKEND_PATH"] == str(server.parent / "cuda_v13" / "libggml-cuda.so"), "or the server runs on the CPU without a word"
@@ -80,3 +82,35 @@ def test_the_server_is_started_on_the_gguf_where_it_lies_with_the_adapter_on_it(
         L.command(str(gguf), str(tmp_path / "missing.gguf"))
     with pytest.raises(J.JudgeError, match="no GGUF"):
         L.command(str(tmp_path / "missing.gguf"))
+
+
+def test_the_adapter_can_be_left_out_of_one_request():
+    srv = Server()
+    has = lambda url, timeout: [{"id": 0, "path": "a.gguf", "scale": 0.5}] if url.endswith("/lora-adapters") else {"data": [{"id": "m.gguf"}]}
+    w = L.LlamaCpp(post=srv, get=has)
+    assert w.strength is None, "nobody has asked the server yet"
+    w.about()
+    assert w.strength == 0.5
+    w.ask("probe", [J._text("x")], SCHEMA)
+    w.ask("probe", [J._text("x")], SCHEMA, strength=0.0)
+    assert "lora" not in srv.calls[0][1] and srv.calls[1][1]["lora"] == [{"id": 0, "scale": 0.0}]
+
+    def bare(url, timeout):
+        if url.endswith("/lora-adapters"):
+            raise OSError("404")
+        return {"data": [{"id": "m.gguf"}]}
+
+    w = L.LlamaCpp(post=srv, get=bare)
+    w.about()
+    w.ask("probe", [J._text("x")], SCHEMA, strength=0.0)
+    assert w.strength is None and "lora" not in srv.calls[2][1], "no adapter, nothing to switch"
+
+
+def test_a_long_list_of_names_binds_the_server_and_is_not_shown_to_the_model():
+    srv = Server()
+    names = [f"fn{i}" for i in range(100)]
+    schema = J._object({"fn": {"type": "string", "enum": names}, "kind": {"type": "string", "enum": ["a", "b"]}})
+    L.LlamaCpp(post=srv).ask("probe", [J._text("x")], schema)
+    body = srv.calls[0][1]
+    assert body["response_format"]["json_schema"]["schema"]["properties"]["fn"]["enum"] == names
+    assert "fn57" not in body["messages"][0]["content"] and '"enum": ["a", "b"]' in body["messages"][0]["content"]

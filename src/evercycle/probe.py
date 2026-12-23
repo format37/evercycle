@@ -22,16 +22,18 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import threading
 import time
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import judge as J
 from .engine import EngineClient, EngineProcess
-from .evolve import guide
-from .llamacpp import LlamaCpp
+from .evolve import GUIDE, guide
+from .llamacpp import LlamaCpp, Unreachable
 from .ollama import Ollama
 
 CARDS = J.PROJECT_DIR / "data" / "docs" / "strudel" / "functions"
@@ -131,34 +133,45 @@ def read(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
 
 
-def run(out: Path, writer: Any, engine: EngineClient, arms: list[str], samples: int, only: list[str] | None = None, say=print) -> list[dict[str, Any]]:
-    """Ask every eligible card `samples` times in each arm; goes on where the file stops."""
+def run(out: Path, writer: Any, engine: EngineClient, arms: list[str], samples: int, only: list[str] | None = None, say=print,
+        workers: int = 1) -> list[dict[str, Any]]:
+    """Ask every eligible card `samples` times in each arm, `workers` at a time; goes on where the file stops."""
     rows = read(out)
     done = {(r["name"], r["arm"], r["sample"]) for r in rows}
     prefix = guide(engine.sounds())
     todo = [c for c in cards().values() if c.eligible and (not only or c.name in only)]
+    left = [(c, arm, k) for c in todo for arm in arms for k in range(samples) if (c.name, arm, k) not in done]
     out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("a") as log:
-        for i, c in enumerate(todo):
-            asks = questions(c)
-            for arm in arms:
-                for k in range(samples):
-                    if (c.name, arm, k) in done:
-                        continue
-                    t0 = time.monotonic()
-                    try:
-                        res = writer.ask("probe", [J._text(asks[arm.lstrip("g")])], SCHEMA, instructions=SYSTEM, prefix=prefix if arm.startswith("g") else None)
-                        code = str(res["answer"].get("code", ""))
-                    except J.JudgeError as err:
-                        code = ""
-                        say(f"   {c.name} {arm}: {err}"[:160])
-                    rec = {"name": c.name, "arm": arm, "sample": k, "code": code, **judged(engine, code), "uses": uses(code, c.names),
-                           "seconds": round(time.monotonic() - t0, 1), "writer": getattr(writer, "spec", "astra")}
-                    rows.append(rec)
-                    log.write(json.dumps(rec) + "\n")
-                    log.flush()
-            if (i + 1) % 25 == 0:
-                say(f"  {i + 1} of {len(todo)} functions")
+    lock, n, gone = threading.Lock(), [0], threading.Event()
+
+    def one(item: tuple[Card, str, int]) -> None:
+        c, arm, k = item
+        if gone.is_set():
+            return
+        t0 = time.monotonic()
+        try:
+            res = writer.ask("probe", [J._text(questions(c)[arm.lstrip("g")])], SCHEMA, instructions=SYSTEM, prefix=prefix if arm.startswith("g") else None)
+            code = str(res["answer"].get("code", ""))
+        except Unreachable:  # not an answer that failed: the run stops and goes on where it stopped
+            gone.set()
+            return
+        except J.JudgeError as err:
+            code = ""
+            say(f"   {c.name} {arm}: {err}"[:160])
+        rec = {"name": c.name, "arm": arm, "sample": k, "code": code, **judged(engine, code), "uses": uses(code, c.names),
+               "seconds": round(time.monotonic() - t0, 1), "writer": getattr(writer, "spec", "astra")}
+        with lock:
+            rows.append(rec)
+            log.write(json.dumps(rec) + "\n")
+            log.flush()
+            n[0] += 1
+            if n[0] % 200 == 0:
+                say(f"  {n[0]} of {len(left)} answers")
+
+    with out.open("a") as log, ThreadPoolExecutor(max(workers, 1)) as pool:
+        list(pool.map(one, left))
+    if gone.is_set():
+        raise J.JudgeError(f"the writer's server is gone after {n[0]} of {len(left)} answers: start it and run this again")
     return rows
 
 
@@ -208,17 +221,29 @@ def called(code: str, names: dict[str, str]) -> set[str]:
     return {names[w] for w in set(re.findall(r"[A-Za-z_$][A-Za-z0-9_$]*", bare(code))) if w in names}
 
 
+def in_guide(c: Card) -> bool:
+    """Whether the guide of `stream` names the function."""
+    return any(re.search(_WORD % re.escape(name), GUIDE) for name in c.names)
+
+
 def used(run: Path, lib: dict[str, Card] | None = None) -> dict[str, Any]:
     """What the edits of a logged session (`stream` or `evolve`) did with the documented functions:
     which they brought into the program, how many of them the engine rejected for good, and how many
     it rejected at first (`sent_back`: None for a session logged before 22 Dec, which did not say)."""
-    names = {n: c.name for c in (lib or cards()).values() for n in c.names}
+    lib = lib if lib is not None else cards()
+    names = {n: c.name for c in lib.values() for n in c.names}
     recs = [r for r in read(run / "steps.jsonl" if run.is_dir() else run) if r.get("step") and "prev_code" in r]
     kept = [r for r in recs if r.get("accepted")]
     brought = Counter(n for r in kept for n in called(r["code"], names) - called(r["prev_code"], names))
     told = [r["sent_back"] for r in recs if "sent_back" in r]
     taken = Counter(n for r in kept for n in (called(r["code"], names) - called(r["prev_code"], names)) & set(r.get("cards") or []))
-    return {"edits": len(recs), "rejected": len(recs) - len(kept), "sent_back": sum(map(bool, told)) if told else None, "brought": dict(brought.most_common()),
+    row = longest = 0
+    for r in recs:
+        row = 0 if r.get("accepted") else row + 1
+        longest = max(longest, row)
+    tried = [r["tries"] for r in recs if r.get("tries")]  # logged since 22 Dec, step 1 of docs/kickoff-finetune-2.md
+    return {"edits": len(recs), "rejected": len(recs) - len(kept), "in_a_row": longest, "first": sum(not t[0]["failed"] for t in tried) if tried else None,
+            "outside": sorted(n for n in brought if n in lib and not in_guide(lib[n])), "sent_back": sum(map(bool, told)) if told else None, "brought": dict(brought.most_common()),
             "shown": len({n for r in recs for n in r.get("cards") or []}), "taken": dict(taken.most_common()),
             "in_all": len(set().union(*[called(r["code"], names) for r in kept])) if kept else 0}
 
@@ -234,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--effort", default="none", help="the thinking level of a local writer")
     r.add_argument("--only", help="function names separated by commas")
     r.add_argument("--port", type=int, default=8771, help="engine port (started if not already running)")
+    r.add_argument("--workers", type=int, default=1, help="questions at a time (the server's --slots)")
     p = sub.add_parser("report", help="the table of one run, or what changed between two")
     p.add_argument("runs", nargs="+", type=Path)
     u = sub.add_parser("used", help="the documented functions the edits of logged sessions brought in")
@@ -246,9 +272,10 @@ def main(argv: list[str] | None = None) -> int:
         for run_dir in args.runs:
             got = used(run_dir)
             per = 100 * len(got["brought"]) / got["edits"] if got["edits"] else 0.0
-            print(f"{run_dir}: {got['edits']} edits, {got['rejected']} rejected, "
+            print(f"{run_dir}: {got['edits']} edits, {got['rejected']} rejected (at most {got['in_a_row']} in a row), "
+                  + (f"{got['first']} played as first written, " if got["first"] is not None else "")
                   + ("sent back not logged" if got["sent_back"] is None else f"{got['sent_back']} sent back to the writer") + f"; {got['in_all']} documented functions in its versions, "
-                  f"{len(got['brought'])} brought in by an edit ({per:.0f} for 100 edits): {', '.join(got['brought'])}"
+                  f"{len(got['brought'])} brought in by an edit ({per:.0f} for 100 edits), {len(got['outside'])} of them not in the guide{' (' + ', '.join(got['outside']) + ')' if got['outside'] else ''}: {', '.join(got['brought'])}"
                   + (f"; of {got['shown']} cards shown, {len(got['taken'])} taken: {', '.join(got['taken'])}" if got["shown"] else ""))
         return 0
     arms = [a for a in args.arms.split(",") if a]
@@ -257,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     writer = writer_of(args.writer, args.effort)
     out = OUT / f"{args.name}.jsonl"
     with EngineProcess(port=args.port, pages=2) as engine:
-        rows = run(out, writer, engine, arms, args.samples, args.only.split(",") if args.only else None)
+        rows = run(out, writer, engine, arms, args.samples, args.only.split(",") if args.only else None, workers=args.workers)
     print(summary(rows))
     print(f"written to {out}")
     return 0

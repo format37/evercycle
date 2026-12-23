@@ -265,6 +265,9 @@ reward; useful only to compare models).
 ## Before training: licences and terms
 
 - Strudel-Synth: CC BY 4.0, and its programs are Claude Opus 4.6 outputs.
+- `data/qa2/` (docs/kickoff-finetune-2.md, step 3): the questions about functions are by an OpenAI
+  model (`gpt-6.1-terra`) with answers from the Strudel docs, in `questions.jsonl` alone; the edits, their notes, the base
+  programs and the instructions are Qwen4's own (Apache 2.0), from `runs/harvest/h1`.
 - Sources 6 and 7 (and the verdicts of 10) are OpenAI API outputs. The OpenAI
   Services Agreement (API customers, 1 Jan 2026), clause 3.3(e), forbids using output "to develop
   artificial intelligence models that compete with OpenAI's products and services" and does not

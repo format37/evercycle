@@ -304,6 +304,9 @@ def hole(old: str, new: str) -> tuple[str, str, str, str] | None:
 # --------------------------------------------------------------------------------------- direction
 
 
+COMPLEXITY = (5, 25)  # the range of the Complexity control: calls chained in one layer
+
+
 @dataclass
 class Direction:
     """Where the next step should take the music. Every field can change between steps."""
@@ -314,6 +317,7 @@ class Direction:
     energy: float | None = None  # target, 0 sparse and quiet .. 1 dense, loud and bright
     change: float = 0.5  # how large one edit is, 0 one number .. 0.5 one layer .. 1 half of the layers
     updates: float | None = None  # the least share of steps that end in a change (as in jam); None: 1, or 0 with --elitist
+    complexity: int | None = None  # the most calls one layer may chain, 5 to 25 (stream); None: only the engine's own limit
 
     def updated(self, controls: dict[str, Any] | None) -> "Direction":
         """With controls from a script or from the player page laid over it. Unknown names and
@@ -328,6 +332,8 @@ class Direction:
                 d.change = float(min(max(v, 0.0), 1.0))
             elif k == "updates" and isinstance(v, (int, float)) and not isinstance(v, bool):
                 d.updates = float(min(max(v, 0.0), 1.0))
+            elif k == "complexity" and isinstance(v, (int, float)) and not isinstance(v, bool):
+                d.complexity = int(min(max(round(v), COMPLEXITY[0]), COMPLEXITY[1]))
         return d
 
     @property

@@ -2,6 +2,9 @@
 
 import json
 
+import pytest
+
+from evercycle import judge as J
 from evercycle import probe as P
 
 from test_evolve import FakeEngine
@@ -119,3 +122,22 @@ def test_what_the_edits_of_a_session_brought_in(tmp_path):
     got = P.used(tmp_path, lib)
     assert got["shown"] == 2 and got["taken"] == {"lpf": 1}, "a card counts in the step that showed it"
     assert got["brought"] == {"lpf": 1, "jux": 1} and got["in_all"] == 2, "a synonym is counted as its function"
+
+
+def test_a_server_that_is_gone_stops_the_run_and_writes_no_wrong_answers(tmp_path, monkeypatch):
+    from evercycle.llamacpp import Unreachable
+    monkeypatch.setattr(P, "cards", lambda: {n: P.Card(n, [], set(), f"Does the thing that {n} does to a pattern.", "", ['s("bd")']) for n in ("aaa", "bbb", "ccc")})
+
+    class Dying:
+        spec, n = "llamacpp", 0
+
+        def ask(self, *a, **kw):
+            self.n += 1
+            if self.n > 2:
+                raise Unreachable("connection refused")
+            return {"answer": {"code": 's("bd").aaa(1)'}}
+
+    out = tmp_path / "x.jsonl"
+    with pytest.raises(J.JudgeError, match="gone after 2 of 6"):
+        P.run(out, Dying(), FakeEngine(), ["gname", "gdesc"], 1, say=lambda line: None)
+    assert len(P.read(out)) == 2

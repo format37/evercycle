@@ -50,6 +50,17 @@ def tokens(text: str) -> int:
     return int(len(text) / CHARS_PER_TOKEN)
 
 
+def shape(schema: dict[str, Any]) -> str:
+    """The schema as the request ends with it. A list of allowed names is left out when it is long: the
+    server holds the answer to it, and 600 function names would be 3,000 tokens and a crib."""
+    def short(x: Any) -> Any:
+        if isinstance(x, dict):
+            return {k: short(v) for k, v in x.items() if not (k == "enum" and isinstance(v, list) and len(v) > 40)}
+        return [short(v) for v in x] if isinstance(x, list) else x
+
+    return SHAPE + json.dumps(short(schema))
+
+
 def _post(url: str, body: dict[str, Any], timeout: float) -> tuple[int, dict[str, Any]]:
     """One HTTP request: status and JSON body, for errors the server answers with too."""
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
@@ -115,7 +126,7 @@ class Ollama:
             raise JudgeError(f"{self.spec} reads text only: listening is for judge.Judge")
         cap = max_output_tokens or self.max_output_tokens
         system = "\n\n".join(t for t in (prefix, instructions) if t)
-        task = "".join(part["text"] for part in content) + SHAPE + json.dumps(schema)
+        task = "".join(part["text"] for part in content) + shape(schema)
         if (need := tokens(system + task) + cap) > self.ctx:  # the server would cut the start of the prompt off without a word
             raise JudgeError(f"the request is about {tokens(system + task)} tokens and the answer up to {cap}: {need} do not fit the context of {self.ctx} (--ctx)")
         body: dict[str, Any] = {

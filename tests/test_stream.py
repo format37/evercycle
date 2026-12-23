@@ -211,3 +211,91 @@ def test_a_long_chain_is_counted_and_the_writer_is_told_before_it_is_full():
     short, long = '$: s("bd")' + ".gain(1)" * 18, '$: s("hh")' + ".gain(1)" * 24
     said = S.room(f"setcpm(30)\n\n{short}\n\n{long}")
     assert "Layer 2 chains 25 calls" in said and "Layer 1" not in said
+
+
+def test_complexity_is_told_and_holds_only_the_layers_an_edit_touches():
+    head, long, short = "setcpm(30)\n\n", '$: s("hh")' + ".gain(1)" * 13, '$: s("bd").gain(1)'
+    before = f"{head}{long}\n\n{short}\n"
+    said = S.room(before, 12)
+    assert "at most 12 calls" in said and "Layer 1 chains 14 calls, which is over the limit" in said and "Layer 2" not in said
+    assert S.room(before) == S.room(before, None) and "at most 12" not in S.room(before)
+    assert S.too_long(before, before.replace(short, short + ".room(1)"), 12) == [], "the long layer was not touched"
+    assert S.too_long(before, before.replace(long, long[:-8]), 12) == [], "13 calls are still over the limit and fewer than 14"
+    assert "it had 14" in S.too_long(before, before.replace(long, long.replace("hh", "cp")), 12)[0], "as long as before"
+    assert "layer 3 would chain 13 calls, more than 12" in S.too_long(before, before + "\n$: s(\"cp\")" + ".pan(1)" * 12, 12)[0]
+    assert S.too_long(before, before + "\n$: s(\"cp\")" + ".pan(1)" * 12, None) == []
+
+
+def test_touched_pairs_a_rewritten_layer_with_the_one_it_came_from():
+    a, b, c = '$: s("bd*4").gain(1)', '$: note("c2 c3").s("sawtooth").lpf(400)', '$: s("hh*8").pan(0.3)'
+    prog = lambda *layers: "setcpm(30)\n\n" + "\n\n".join(layers) + "\n"
+    new = b.replace("400", "900")
+    assert S.touched(prog(a, b, c), prog(a, new)) == [(2, new, b)], "one removed, one rewritten"
+    assert S.touched(prog(a, b), prog(a, b, c)) == [(3, c, None)]
+
+
+class Tuned:
+    """A llama-server with an adapter: the tuned model writes edits that do not evaluate, the untuned one mends them."""
+
+    spec, free, halted, strength = "llamacpp", True, False, 0.5
+
+    def __init__(self, untuned_fails=0, tuned="nope"):
+        self.asked, self.untuned_fails, self.tuned = [], untuned_fails, tuned
+
+    def ask(self, kind, content, schema, instructions=None, prefix=None, strength=None):
+        self.asked.append((kind, strength, content[0]["text"]))
+        usage = {"usd": 0.0, "seconds": 1.0}
+        if kind == "repair":
+            return {"answer": {"code": OPENING.replace("tone(330)", "tone(999)")}, "usage": usage}
+        fails = strength is None or self.untuned_fails > 0
+        self.untuned_fails -= strength is not None
+        if fails and self.tuned == "error":
+            raise J.JudgeError("the answer was cut off at 3000 tokens")
+        code = '// bass\n$: note("c2").tone(440)' + ((".gain(1)" * 12 if self.tuned == "long" else ".nope()") if fails else "")
+        return {"answer": {"edits": [{"note": "bass", "changes": [{"layer": 3, "code": code}]}]}, "usage": usage}
+
+
+def tuned_step(tmp_path, writer, **direction):
+    engine = FakeEngine()
+    s = S.Stream(engine, writer, tmp_path / "run", Direction(style="techno", updates=1.0, **direction), say=lambda line: None, sleep=lambda x: None)
+    s.run(OPENING, steps=1)
+    return s, S.read_log(tmp_path / "run")[1]
+
+
+def test_a_refused_edit_goes_to_the_untuned_model_as_an_edit_before_any_repair(tmp_path):
+    s, rec = tuned_step(tmp_path / "a", w := Tuned())
+    assert [(k, x) for k, x, _ in w.asked] == [("edits", None), ("edits", 0.0)] and rec["accepted"] and "tone(440)" in s.code
+    assert "nope is not a function" in w.asked[1][2] and "What you wrote:\n\n[3]" in w.asked[1][2] and "Write it again so that it plays" in w.asked[1][2]
+    assert [t["by"] for t in rec["tries"]] == ["llamacpp adapter 0.5", "llamacpp untuned"] and rec["strength"] == 0.5
+    assert ".nope()" in rec["tries"][0]["changes"][0]["code"] and rec["tries"][0]["failed"] and rec["tries"][1]["failed"] == []
+    assert len(rec["sent_back"]) == 1 and w.asked[1][2] == rec["request"] + rec["tries"][1]["again"], "the log can rebuild what was asked"
+
+    s, rec = tuned_step(tmp_path / "b", w := Tuned(untuned_fails=2))
+    assert [(k, x) for k, x, _ in w.asked] == [("edits", None), ("edits", 0.0), ("edits", 0.0), ("repair", 0.0)] and rec["accepted"]
+    assert rec["tries"][-1]["kind"] == "repair" and "tone(999)" in s.code
+
+
+def test_an_edit_over_the_complexity_is_never_repaired_and_a_lost_answer_is_asked_for_again(tmp_path):
+    s, rec = tuned_step(tmp_path / "a", w := Tuned(tuned="long"), complexity=10)
+    assert "at most 10 calls" in w.asked[0][2] and "with fewer calls in that layer" in w.asked[1][2] and rec["accepted"] and rec["direction"]["complexity"] == 10
+    s, rec = tuned_step(tmp_path / "b", w := Tuned(tuned="long", untuned_fails=9), complexity=10)
+    assert [k for k, _, _ in w.asked] == ["edits"] * 3 and not rec["accepted"] and "14 calls" in rec["failed"][0]
+    s, rec = tuned_step(tmp_path / "c", w := Tuned(tuned="error"))
+    assert [x for _, x, _ in w.asked] == [None, 0.0] and rec["accepted"] and "cut off" in rec["tries"][0]["failed"][0] and "You just wrote" not in w.asked[1][2]
+
+
+def test_the_adapter_can_be_left_to_mend_its_own_edits(tmp_path):
+    engine, w = FakeEngine(), Tuned()
+    s = S.Stream(engine, w, tmp_path / "run", Direction(style="techno", updates=1.0), say=lambda line: None, sleep=lambda x: None, mender="self")
+    s.run(OPENING, steps=1)
+    assert {x for _, x, _ in w.asked} == {None} and [k for k, _, _ in w.asked] == ["edits"] * 3 + ["repair"], "the adapter is never switched off"
+    assert {t["by"] for t in S.read_log(tmp_path / "run")[1]["tries"]} == {"llamacpp adapter 0.5"}
+
+
+def test_a_failed_call_of_the_llama_server_does_not_end_a_set(tmp_path):
+    from evercycle.llamacpp import LlamaCpp
+
+    cut = lambda url, body, timeout: (200, {"choices": [{"finish_reason": "length", "message": {"content": "{"}}]})
+    s = S.Stream(FakeEngine(), LlamaCpp(post=cut), tmp_path / "run", Direction(style="techno", updates=1.0), say=(said := []).append, sleep=lambda x: None)
+    s.run(OPENING, steps=2)
+    assert sum("call failed" in line for line in said) == 2 and (tmp_path / "run" / "final.js").exists()

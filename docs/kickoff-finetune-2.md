@@ -15,6 +15,124 @@ to publish.
    keep the good ones, and train on them **without** the cards (steps 2 and 3).
 3. Train, measure against the targets below, listen, and only then publish (steps 4 to 6).
 
+## Results (22 Dec 2026, the session after)
+
+### Step 1: a set no longer gets stuck
+
+60 ticks each from the opening of Alex's set, the first adapter at strength 0.5, refused edits to the
+untuned model (`runs/stream/20261222-145620-from0`, `...-from0-155327`):
+
+| | Complexity 12 | Complexity 20 | target |
+|---|---|---|---|
+| edits played | 58 of 60 | 60 of 60 | 54 |
+| refused in a row, at most | 1 | 0 | 2 |
+| written by the adapter and played at once | 26 | 43 | |
+| written by the untuned model after a refusal | 32 | 17 | |
+| calls in the layers of the last program | 10, 12, 12, 12 | 14, 20, 18, 16 | |
+| functions brought in that the guide does not name | 3 | 0 | |
+
+- **At 12 the untuned model writes more than half of the set.** Most refusals (25 of 34) are layers over the
+  limit: this adapter only knows how to add. It keeps the set going, it does not make the adapter better.
+- Both sessions fill the limit, as the trial of 22 Dec said they would.
+- Nobody has listened yet: Alex's own set past 50 ticks is the open half of "done when".
+
+### Step 2: 1,001 usable edits written by Qwen (`runs/harvest/h1`)
+
+40 sessions of 36 edits in three hours, untuned `UD-Q4_K_XL`, three cards in every request, `--effort none`.
+The styles, moods and instructions are the model's own words as well (`briefs.json`).
+
+- 1,440 steps, 1,325 edits kept by their session (443 after a refusal), 12 did not render, 312 under the floor of
+  0.005 (24%, where the plan expected a third), **1,001 left**.
+- Moves of the 1,001: 395 rewrite, 369 touch several layers, 181 shorten, 39 add, 11 remove, 6 only append. The
+  appending that the first dataset taught hardly occurs, so nothing had to be capped.
+- Openings needed rules of their own: `setcpm(87)` for 87 bpm (348 in truth), layers without a name, whole
+  arrangements in one `stack`. The harvest refuses all three, and an edit whose layer plays nothing or that changes
+  no event. 24 of the 40 openings had to be mended, with 53 repairs.
+- The untuned model does not count either: 505 tries were refused for too many calls, three quarters of the layers by one or two.
+
+### Step 3: the dataset (`data/qa2/`)
+
+`calls.py` splits all but 5 of the 813 layers in the logs; the 611 programs play the same events after split and join.
+
+| rows to train on | | |
+|---|---|---|
+| questions | 1,486 | those of the first dataset |
+| edits | 835 | 349 rewrite, 242 several layers, 164 shorten, 43 remove (32 of them added layers turned round), 32 add, 5 append |
+| recovery | 200 | refused edit, reason, the edit that played |
+
+Held out: `s28-jungle-dark`, `s16-ambient`, `s19-techno`, `s12-house` (121 rows in `val.jsonl`). Found by reading 20 rows of each kind, and mended:
+
+- Half of the edits under an instruction did something else ("drop the bass for now": the bell changes). The untuned
+  model sorted them (133 of 253 follow); where one does not, the instruction is left out of the request.
+- Notes spoke of the limit ("drop delay to fit 12 calls"): those clauses are cut, here and in the lists of earlier edits.
+- The size a request asks for is the size its edit had.
+
+90 rows are longer than 2,560 tokens and left out.
+
+### Step 4, the cheap question: one epoch is not enough
+
+First answers of `probe`, the first adapter's checkpoint of epoch 1 (`runs/probe/epoch1-ud.jsonl`) against the others:
+
+| | untuned | epoch 1 | epoch 3 |
+|---|---|---|---|
+| recalled, `gdesc`, not in the guide | 2% | 13% | 20% |
+| recalled, `gdesc`, in the guide | 55% | 34% | 40% |
+| invented names, `gdesc`, not in the guide | 13% | 53% | 38% |
+| invented names, `gdesc`, in the guide | 6% | 33% | 31% |
+
+The invention comes first and the names after it, so stopping early makes it worse. The new run has three epochs again.
+
+### Steps 4 and 5: the adapter holds a set at full strength (`models/evercycle-qwen4-v2`)
+
+Three epochs of the 2,521 rows with `--max-seq 2560`: 1 h 44 min, 20.3 GB of VRAM, 37.3 GB of RAM. Loss on held-out sessions 0.52 before and
+0.25, 0.25, 0.26 after each epoch; on held-out questions 2.85, then 0.79, 0.38, 0.26.
+
+**Leave the guide out** (`--guide none`). The rows have no guide in them, and with it in front the adapter falls back on the functions
+it names: 1.8 new ones in 40 edits with the guide, 14.8 without. Four held-out openings, 60 ticks each, Complexity 15, strength 1:
+
+| | first adapter | target | v2, guide | v2, no guide | v2, no guide, `--audible` | untuned | untuned, cards | untuned, cards, `--audible` |
+|---|---|---|---|---|---|---|---|---|
+| `runs/stream/` | | | `v2-*` | `v2none-*` | `v2heard-*` | `plain-*` | `cards-*` | `cardsheard-*` |
+| edits played | 4 of 40 | 90% | 238 of 240 | 240 of 240 | 239 of 240 | 224 of 237 | 235 of 240 | 226 of 240 |
+| refused in a row, at most | | 2 | 1 | 0 | 1 | 1 | 1 | 2 |
+| played as first written | | | 217 | 196 | 191 | 152 | 184 | 171 |
+| functions outside the guide in 40 edits, mean | 0 | 15 | 1.8 | 14.8 | 13.2 | 0.2 | 40 | 44 |
+| edits too small to hear | 25% | under 15% | 12% | 32% | 16% | 8% | 34% | 19% |
+| versions with a silent layer (every 4th) | | | 21% | 43% | 0% | 0% | 40% | 2% |
+| seconds of the writer a step | | | 5.0 | 5.0 | 4.7 | 9.9 | 9.1 | 5.6 |
+
+Mending its own edits (`--mender self`, `v2self-*`), as whoever downloads it will: 235 of 240 played, 1 in a row, 20.5 functions, 30% too small to
+hear, 33% of the versions with a silent layer. The seconds were measured while other jobs used the processor.
+
+`probe`, three answers a function, the guide in front:
+
+| | untuned | first adapter | v2 | target |
+|---|---|---|---|---|
+| `gdesc`, not in the guide (199) | 4 | 36 | **30** | 36: missed |
+| `gdesc`, in the guide (126) | 68 | 51 | 67 | 65 |
+| `gname`, in the guide (126) | 103 | 90 | 105 | 100 |
+| invented names, `gdesc`, in / not in the guide | 6% / 11% | 30% / 41% | 10% / 23% | under 10%: at the edge |
+| `name` / `desc`, without the guide (325, one answer) | 82 / 23 | 155 / 58 | 175 / 63 | |
+
+(Invented: the engine says "is not a function", "unknown name" or "is not defined". That counts a little more than the 28% and 5% of the first report.)
+
+**What it comes to.**
+
+- The set no longer gets stuck, at full strength, without the untuned model's help: the aim of the plan.
+- **The untuned model with cards still brings in three times as many functions.** By the numbers `--cards 3 --audible` is the richer writer for
+  `stream`, and v2 the steadier one: more edits play, most at the first try, and it needs no guide.
+- **Rare functions cost silent layers, whoever writes them.** `run(8)` as MIDI notes, or a rhythm where `someCycles` wants a share: the
+  program plays and the layer does not. `--audible` sends such an edit back and all of them are gone. On by default since 23 Dec 2026 (Alex); `--no-audible` leaves it out.
+- Nobody has listened. `runs/blind/jungle` and `runs/blind/techno` hold v2, the untuned model and the untuned model with cards as A, B and C, 40 edits each.
+
+Found on the way: a failed call to the llama-server ended a live set (`LlamaCpp` had no `halted`); with an adapter the server dies when it has less
+than its usual 1 GiB of margin; `probe` took a dead server for wrong answers. All three are mended.
+
+### Step 6: waiting for Alex
+
+The card is `docs/model-card.md`, a draft. Its request was run three times from an empty folder and answered each time; the download and the start of the server
+can be tried only once the files are up. Nothing is uploaded.
+
 ## Where things stand
 
 - **Branch** `finetune-qwen4`, not pushed. The clearer guard message,
@@ -203,8 +321,8 @@ At **strength 1**: whoever downloads the model will not know about 0.5. Same pro
 
 ## Open questions
 
-- Should a silent layer or an edit without effect also be sent back while a set plays? It would help
-  cards most. Alex put it off on 22 Dec; step 2 needs the same test as a filter, so it will exist.
+- ~~Should a silent layer or an edit without effect also be sent back while a set plays?~~ Yes, by default (Alex, 23 Dec 2026): it takes silent
+  layers from 43% of the versions to none for v2, and from 40% to 2% for cards (Results, step 5).
 - The 28 functions without an example that plays (`chop`, `slice`, `splice`, `fit`, `loopAt`, ...):
   a jungle set wants exactly these. Rewriting their examples onto the packs we have would bring them in.
 - Does the list form cost the tuned model its feel for a whole layer? Compare a set in each format by ear.

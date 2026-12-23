@@ -336,6 +336,7 @@ def test_updates_owe_a_change_every_other_step(tmp_path):
     recs = steps(ev)[1:]
     assert [r["accepted"] for r in recs] == [False, True, False, True] and all(r["updates"] == 0.5 for r in recs)
     engine.live = {"updates": 0}
+    assert [E.Direction().updated({"complexity": v}).complexity for v in (12.0, 3, 99, "x", True, None)] == [12, 5, 25, None, None, None]
     assert E.Direction().updated(engine.live).updates == 0.0 and E.Direction().updated({"updates": 7}).updates == 1.0
 
 

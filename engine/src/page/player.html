@@ -55,6 +55,7 @@
       <label title="Where a step lands: 1 keeps working on the layer edited last, 0 moves to the layer left alone longest">Focus <output id="o-focus">–</output><input type="range" id="c-focus" min="0" max="1" step="0.05" value="0.75" /></label>
       <label>Energy <output id="o-energy">–</output><input type="range" id="c-energy" min="0" max="1" step="0.05" value="0.5" /></label>
       <label title="How often a step ends in a change, as the least share of steps that do: 1 every step, 0.25 at least every fourth, 0 only when a candidate is not worse than what plays">Updates <output id="o-updates">–</output><input type="range" id="c-updates" min="0" max="1" step="0.05" value="0.25" /></label>
+      <label title="The most calls one layer may chain (.lpf(800).room(0.4) are two): lower keeps the parts simple, and a layer that is over it gets shorter from edit to edit">Complexity <output id="o-complexity">–</output><input type="range" id="c-complexity" min="5" max="25" step="1" value="15" /></label>
       <label title="Sampling temperature of the model that writes: higher gives more varied candidates. Its fills stay valid from 0.3 to 1.1 (measured on the bench)">Temperature <output id="o-temperature">–</output><input type="range" id="c-temperature" min="0.3" max="1.1" step="0.05" value="0.7" /></label>
       <button type="button" id="c-clear" title="Remove every control: the generator goes back to its own settings">Clear controls</button>
     </form>
@@ -131,12 +132,13 @@
 
   // Live controls: the server keeps the latest values and the generator reads them before each
   // step. A control that was never touched is not sent, so the generator keeps its own setting.
-  const TEXTS = ['style', 'instruction'], RANGES = ['change', 'focus', 'energy', 'updates', 'temperature'];
+  const TEXTS = ['style', 'instruction'], RANGES = ['change', 'focus', 'energy', 'updates', 'complexity', 'temperature'];
+  const shown = (k, v) => k === 'complexity' ? String(Math.round(v)) : v.toFixed(2); // calls are counted, the others are shares
   function showControls(c) {
     for (const k of TEXTS) if (document.activeElement !== $(`c-${k}`)) $(`c-${k}`).value = c[k] ?? '';
     for (const k of RANGES) {
       if (typeof c[k] === 'number') $(`c-${k}`).value = c[k];
-      $(`o-${k}`).textContent = typeof c[k] === 'number' ? c[k].toFixed(2) : 'not set';
+      $(`o-${k}`).textContent = typeof c[k] === 'number' ? shown(k, c[k]) : 'not set';
     }
   }
   function sendControl(values) {
@@ -144,7 +146,7 @@
   }
   for (const k of TEXTS) $(`c-${k}`).onchange = (ev) => sendControl({ [k]: ev.target.value.trim() || null });
   for (const k of RANGES) {
-    $(`c-${k}`).oninput = (ev) => { $(`o-${k}`).textContent = Number(ev.target.value).toFixed(2); };
+    $(`c-${k}`).oninput = (ev) => { $(`o-${k}`).textContent = shown(k, Number(ev.target.value)); };
     $(`c-${k}`).onchange = (ev) => sendControl({ [k]: Number(ev.target.value) });
   }
   $('controls').onsubmit = (ev) => ev.preventDefault();

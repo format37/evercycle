@@ -22,9 +22,17 @@ cd engine && npm install && node build.mjs && npm test && cd ..
 
 - A tick is `--bars 8`. **Updates** (0..1) is the share of ticks that end in an edit: 1 every tick,
   0.25 every fourth. **Change** is how large an edit is: 0 one number, 0.5 one layer, 1 half the
-  layers. Style, instruction, energy, change and updates can also be set from the player page.
+  layers. Style, instruction, energy, change, updates and complexity can also be set from the
+  player page.
+- **Complexity** (`--complexity 5..25`, no limit until it is set) is the most calls one layer may
+  chain. An edit is held to it in the layers it touches; a layer that is over it already gets
+  shorter from edit to edit, not all at once. A set without it fills its layers up to the 29 calls
+  the engine takes, and then nearly every edit of that layer is refused.
 - Ctrl-C stops. The whole session is kept in `runs/stream/<time>/`: `state-NN.js` (every
   version), `final.js`, and `steps.jsonl` (each edit with its note, time and settings).
+- An edit nobody would hear (a layer it touched plays nothing, or no event changed) is refused and
+  written again. `--no-audible` leaves that check out. With Astra as the writer such a second try is
+  one more paid call.
 - `--seed-file FILE.js` starts from a program of your own. `--steps N` stops after N ticks.
 - A program holds 6 layers and 3,500 characters, and a long session sits at that limit. Every
   request tells the writer how full the program is, so there it swaps a layer for another
@@ -110,7 +118,10 @@ and frees the GPU.
   thinks at `low` when the option is left out. It has not been tried with thinking.
 - `--strength 0.5`: at full strength (without the option) it makes up functions and gets stuck; 4 of
   40 edits played, against 38 at half strength. 0 is the model without the adapter.
-- An edit takes 2 to 5 s, 10 to 20 s when the engine rejects it and it goes back for a repair.
+- An edit takes 2 to 5 s, 10 to 20 s when it is refused. A refused edit is written again by the
+  untuned model (the server leaves the adapter out for that one request), which mends what the
+  adapter cannot; `steps.jsonl` has every try with its code, the reason and who wrote it (`tries`).
+- `--complexity 12` to `20` keeps a set from getting stuck.
 - It tends to stay on one layer and to add one call after another to it. The style, instruction and
   change controls of the player reach it before every edit: ask for another layer there.
 - `--steps 20` stops after 20 ticks. Sets are kept in `runs/stream/`; `--replay`, `--from` and
@@ -212,6 +223,22 @@ ollama stop MODEL                                                               
 .venv/bin/python -m evercycle.llamacpp serve --lora models/qwen4-strudel/gguf/NAME.gguf --strength 0.5   # the GGUF with the adapter on it, port 8090
 .venv/bin/python -m evercycle.probe run --writer llamacpp --name after
 .venv/bin/python -m evercycle.stream --writer llamacpp --effort none --style techno
+```
+
+The second dataset and adapter (docs/kickoff-finetune-2.md), all free:
+
+```
+.venv/bin/python -m evercycle.llamacpp serve --ctx 11264 --margin 256             # the untuned model; --margin only without an adapter
+.venv/bin/python -m evercycle.harvest briefs --name NAME --n 40                   # styles, moods and instructions, by the model
+.venv/bin/python -m evercycle.harvest write --name NAME --workers 2               # it plays the sessions, about three hours; goes on where it stopped
+.venv/bin/python -m evercycle.harvest measure --name NAME --workers 2 --watch     # beside it: how far each edit moves the sound
+.venv/bin/python -m evercycle.qa2 notes --harvest NAME && .venv/bin/python -m evercycle.qa2 follows --harvest NAME
+.venv/bin/python -m evercycle.qa2 build --harvest NAME --held-out SESSION,SESSION --max-seq 2560   # data/qa2/train.jsonl, val.jsonl
+.venv/bin/python -m evercycle.qa2 show --kinds edits,recovery --n 20              # read them before training
+.venv-unsloth/bin/python src/evercycle/train_qwen4.py --data data/qa2/train.jsonl --val data/qa2/val.jsonl --out models/evercycle-qwen4-v2 --epochs 3 --max-seq 2560
+.venv/bin/python -m evercycle.llamacpp serve --lora models/evercycle-qwen4-v2/gguf/Qwen4-35B-A3B-GGUF-lora-q8_0.gguf   # full strength
+.venv/bin/python -m evercycle.stream --writer llamacpp --effort none --format calls --guide none --complexity 15 --style techno
+.venv/bin/python -m evercycle.blind make NAME RUN RUN RUN                         # sessions to listen to without knowing who wrote them
 ```
 
 `.venv-unsloth` is a second environment (Unsloth needs a newer transformers than the editors of
